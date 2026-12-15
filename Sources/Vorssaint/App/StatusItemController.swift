@@ -92,6 +92,30 @@ final class StatusItemController {
         return formatter
     }()
 
+    // The manager must always allow our bundle so its chevron survives.
+    // Hide our other items individually, respecting their own visibility.
+    private var concealedItems: Set<String> = []
+    private var hasClipboardEntry = false
+
+    var sectionItems: [NSStatusItem] {
+        [statusItem, clipboardPreviewStatusItem].compactMap { $0 } + Array(metricStatusItems.values)
+    }
+
+    private func isConcealed(_ item: NSStatusItem) -> Bool {
+        item.autosaveName.map(concealedItems.contains) ?? false
+    }
+
+    func setConcealedItems(_ names: Set<String>) {
+        guard names != concealedItems else { return }
+        let changed = names.symmetricDifference(concealedItems)
+        concealedItems = names
+        for item in sectionItems where item.autosaveName.map(changed.contains) == true {
+            let available = item === statusItem ? !mainItemHiddenByChoice :
+                (item !== clipboardPreviewStatusItem || hasClipboardEntry)
+            item.setMenuBarSectionVisible(available && !isConcealed(item))
+        }
+    }
+
     var button: NSStatusBarButton? { statusItem.button }
 
     /// The glyph's span in the main item, so the normal panel opens under the
@@ -433,7 +457,7 @@ final class StatusItemController {
         guard stateKey != lastIconStateKey else { return }
         lastIconStateKey = stateKey
 
-        statusItem.isVisible = !mainItemHidden
+        statusItem.isVisible = !mainItemHidden && !isConcealed(statusItem)
 
         guard !hidden else {
             // A non-nil image lets macOS apply the inactive-display appearance
@@ -867,7 +891,7 @@ final class StatusItemController {
         // whoever answers that announcement.
         metricStatusItems[group.id] = item
         metricStatusItemFocus[group.id] = group.focusMetric
-        item.isVisible = true
+        item.isVisible = !isConcealed(item)
         if let button = item.button {
             button.font = MenuBarRenderer.statusFont(stacked: false)
             button.alignment = .left
@@ -966,8 +990,10 @@ final class StatusItemController {
         if item.length != NSStatusItem.variableLength {
             item.length = NSStatusItem.variableLength
         }
-        if item.isVisible != (entry != nil) {
-            item.isVisible = entry != nil
+        hasClipboardEntry = entry != nil
+        let visible = hasClipboardEntry && !isConcealed(item)
+        if item.isVisible != visible {
+            item.isVisible = visible
         }
         guard let button = item.button else { return }
         // A non-nil empty image, not the metric items' actual glyph: same
@@ -1007,7 +1033,7 @@ final class StatusItemController {
         // installMetricStatusItem: showing it writes and announces its
         // remembered position while this call is still on the stack.
         clipboardPreviewStatusItem = item
-        item.isVisible = true
+        item.isVisible = !isConcealed(item)
         if let button = item.button {
             button.font = MenuBarRenderer.statusFont(stacked: false)
             button.alignment = .left

@@ -10,7 +10,7 @@ import UserNotifications
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSWindowDelegate {
     var configuredFeatureKeys: Set<String> = []
-    private var statusController: StatusItemController!
+    private(set) var statusController: StatusItemController!
     private let popover = NSPopover()
     private var popoverDismissMonitor: Any?
     private var popoverLocalDismissMonitor: Any?

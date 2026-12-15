@@ -376,7 +376,9 @@ extension AppFeature {
         case .quickToggles: return [.automationFinder]
         case .switcher: return [.accessibility, .screenRecording]
         case .dockPreview: return [.accessibility, .screenRecording]
-        case .menuBarManager: return []
+        case .menuBarManager:
+            if #available(macOS 27, *) { return [.accessibility] }
+            return []
         case .screenOCR: return [.screenRecording]
         case .screenshot: return [.screenRecording]
         // The sound of the Mac is read through an audio grant of its own.

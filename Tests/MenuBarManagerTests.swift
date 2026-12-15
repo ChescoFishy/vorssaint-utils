@@ -8,7 +8,8 @@ enum MenuBarManagerTests {
     static func run(_ suite: TestSuite) {
         testRolesAndStyles(suite)
         testDividerOrderValidation(suite)
-        testMacOS27SpacerChunking(suite)
+        testSections(suite)
+        testPositionMigration(suite)
         testConflictsHoverAndClamping(suite)
     }
 
@@ -73,24 +74,56 @@ enum MenuBarManagerTests {
         ), "missing frames default to valid")
     }
 
-    private static func testMacOS27SpacerChunking(_ suite: TestSuite) {
-        let narrow = MenuBarManagerSupport.macOS27SpacerLengths(availableGap: 680)
-        suite.expect(narrow.count == 1
-                     && narrow[0] <= MenuBarManagerSupport.macOS27MaxSingleSpacerLength
-                     && narrow[0] >= 600,
-                     "narrow notch display uses single macOS 27 spacer")
+    private static func testSections(_ suite: TestSuite) {
+        let app = MenuBarOwner.application("test")
+        let cpu = MenuBarOwner.local("cpu")
+        let ram = MenuBarOwner.local("ram")
+        let sound = MenuBarOwner.system(5)
+        let positions: [MenuBarOwner: CGFloat] = [app: 810, cpu: 900, ram: 970, sound: 1050]
+        let layout = MenuBarSections(positions: positions, toggle: 950, always: 850)
+        suite.expect(layout?.concealed(expanded: false, alwaysExpanded: false) == [app, cpu],
+                     "collapse hides both sections and preserves visible items")
+        suite.expect(layout?.concealed(expanded: true, alwaysExpanded: false) == [app],
+                     "ordinary click keeps the always-hidden items out of the bar")
+        suite.expect(layout?.concealed(expanded: true, alwaysExpanded: true) == [],
+                     "Option-click reveals both sections")
+        suite.expect(MenuBarSections(positions: positions, toggle: 1100, always: nil)?.hidden == [app, cpu, ram, sound],
+                     "without the second divider everything left of the chevron hides")
+        suite.expect(MenuBarSections(positions: positions, toggle: 800, always: 900) == nil,
+                     "an inverted divider fails open")
+        suite.expect(MenuBarSections(positions: positions, toggle: 810, always: nil)?.hidden.isEmpty == true,
+                     "an empty section needs no visibility restriction")
+        for language in AppLanguage.allCases {
+            let strings = FeatureStrings.menuBarManager(language)
+            let titles = MenuBarToggleIconStyle.allCases.map { strings.title(for: $0) }
+            suite.expect(titles.count == 7 && Set(titles).count == 7 && !titles.contains("")
+                         && !strings.unavailable.isEmpty && !strings.agentHint.isEmpty,
+                         "shared menu and Settings picker has seven localized choices for \(language)")
+        }
+    }
 
-        let wide = MenuBarManagerSupport.macOS27SpacerLengths(availableGap: 1860)
-        suite.expect(wide.count == 2
-                     && wide.allSatisfy { $0 <= MenuBarManagerSupport.macOS27MaxSingleSpacerLength }
-                     && wide.reduce(0, +) + CGFloat(wide.count) * MenuBarManagerSupport.macOS27SlotPadding <= 1860,
-                     "wide 2560px display splits macOS 27 spacer across two chunks fitting inside gap")
-
-        let ultrawide = MenuBarManagerSupport.macOS27SpacerLengths(availableGap: 2700)
-        suite.expect(ultrawide.count == 3
-                     && ultrawide.allSatisfy { $0 <= MenuBarManagerSupport.macOS27MaxSingleSpacerLength }
-                     && ultrawide.reduce(0, +) + CGFloat(ultrawide.count) * MenuBarManagerSupport.macOS27SlotPadding <= 2700,
-                     "ultrawide display splits macOS 27 spacer across three chunks fitting inside gap")
+    private static func testPositionMigration(_ suite: TestSuite) {
+        let domain = "MenuBarManagerTests." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: domain)!
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let toggle = MenuBarControlRole.toggle.preferredPositionKey
+        let divider = MenuBarControlRole.hiddenSeparator.preferredPositionKey
+        let filler = "NSStatusItem Preferred Position VorssaintMenuBarManager.filler.2"
+        let other = "NSStatusItem Preferred Position VorssaintMenuBarItem"
+        defaults.set(95, forKey: toggle)
+        defaults.set(260, forKey: divider)
+        defaults.set(261, forKey: filler)
+        defaults.set(414, forKey: other)
+        MenuBarManagerSupport.preparePositions(in: defaults)
+        suite.expect(defaults.double(forKey: toggle) == 200 && defaults.double(forKey: divider) == 201
+                     && defaults.object(forKey: filler) == nil && defaults.integer(forKey: other) == 414,
+                     "migration repairs split controls and removes only manager filler positions")
+        defaults.set(470, forKey: toggle)
+        MenuBarManagerSupport.preparePositions(in: defaults)
+        suite.expect(defaults.double(forKey: toggle) == 470, "migration preserves a subsequent native drag")
+        MenuBarManagerSupport.preparePositions(in: defaults, reset: true)
+        suite.expect(defaults.double(forKey: toggle) == 200 && defaults.integer(forKey: other) == 414,
+                     "explicit reset restores just the manager controls")
     }
 
     private static func testConflictsHoverAndClamping(_ suite: TestSuite) {

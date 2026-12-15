@@ -5,6 +5,7 @@ import AppKit
 import SwiftUI
 
 struct MenuBarManagerSettingsView: View {
+    @ObservedObject private var permissions = Permissions.shared
     @ObservedObject private var l10n = L10n.shared
     @ObservedObject private var service = MenuBarManagerService.shared
 
@@ -79,6 +80,13 @@ struct MenuBarManagerSettingsView: View {
 
     @ViewBuilder
     private var warningBanners: some View {
+        if #available(macOS 27, *), enabled {
+            if !permissions.accessibility {
+                PermissionRow(kind: .accessibility)
+            } else if service.visibilityUnavailable {
+                warningBanner(symbol: "exclamationmark.triangle.fill", tint: .orange, message: s.unavailable)
+            }
+        }
         if service.allowanceState == .disallowed {
             warningBanner(symbol: "exclamationmark.octagon.fill", tint: .red, message: s.allowanceWarning)
         }
@@ -123,10 +131,13 @@ struct MenuBarManagerSettingsView: View {
                 .foregroundStyle(Color.accentColor)
                 .frame(width: 24, height: 24)
                 .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.accentColor.opacity(0.14)))
-            Text(s.howToUseHint)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(s.howToUseHint)
+                if #available(macOS 27, *) { Text(s.agentHint) }
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
         }
         .padding(12)
@@ -138,17 +149,8 @@ struct MenuBarManagerSettingsView: View {
         SettingsCard(title: s.sectionsCardTitle) {
             SettingsMenuRow(symbol: selectedStyle.symbolName(expanded: false), title: s.toggleIconStyleTitle,
                             selection: rawBinding($toggleIconStyleRaw, fallback: MenuBarToggleIconStyle.chevron)) {
-                let styles: [(MenuBarToggleIconStyle, String)] = [
-                    (.chevron, s.toggleIconChevron),
-                    (.doubleChevron, s.toggleIconDoubleChevron),
-                    (.dots, s.toggleIconDots),
-                    (.dot, s.toggleIconDot),
-                    (.lines, s.toggleIconLines),
-                    (.snowflake, s.toggleIconSnowflake),
-                    (.eye, s.toggleIconEye),
-                ]
-                ForEach(styles, id: \.0) { style, label in
-                    Label(label, systemImage: style.symbolName(expanded: false)).tag(style)
+                ForEach(MenuBarToggleIconStyle.allCases, id: \.self) { style in
+                    Label(s.title(for: style), systemImage: style.symbolName(expanded: false)).tag(style)
                 }
             }
             SettingsRow(symbol: "eye.slash", title: s.alwaysHiddenTitle, caption: s.alwaysHiddenCaption) {

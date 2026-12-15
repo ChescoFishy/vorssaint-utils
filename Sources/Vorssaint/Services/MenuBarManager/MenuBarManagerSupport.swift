@@ -25,7 +25,7 @@ enum MenuBarControlRole: String, CaseIterable, Codable, Hashable, Sendable {
         switch self {
         case .toggle: return 200
         case .hiddenSeparator: return 201
-        case .alwaysHiddenSeparator: return 360
+        case .alwaysHiddenSeparator: return 520
         }
     }
 }
@@ -54,8 +54,6 @@ enum MenuBarManagerSupport {
     static let collapsedSeparatorLength: CGFloat = 10_000
     static let expandedSeparatorLength: CGFloat = 16
     static let toggleItemLength: CGFloat = 24
-    static let macOS27MaxSingleSpacerLength: CGFloat = 940
-    static let macOS27SlotPadding: CGFloat = 16
 
     static let minRehideDelay: Double = 2
     static let maxRehideDelay: Double = 30
@@ -76,15 +74,24 @@ enum MenuBarManagerSupport {
         ("com.mortenjust.dozer", true, "Dozer"),
     ]
 
-    /// Splits the available menu bar gap into `1...3` spacer lengths that stay under macOS 27
-    /// `MenuBarAgent`'s per-item 1000pt cap and fit cleanly between the left app menus and the toggle.
-    static func macOS27SpacerLengths(availableGap: CGFloat) -> [CGFloat] {
-        let usable = max(120, availableGap.rounded(.down))
-        let maxSlot = macOS27MaxSingleSpacerLength + macOS27SlotPadding
-        let count = min(3, max(1, Int(ceil(usable / maxSlot))))
-        let perSlot = (usable / CGFloat(count)).rounded(.down)
-        let length = min(macOS27MaxSingleSpacerLength, max(100, perSlot - macOS27SlotPadding))
-        return Array(repeating: length, count: count)
+    // AppKit removes preferred positions when an item becomes invisible. Only
+    // migrate our own controls, once, before creating any of them.
+    static func preparePositions(in defaults: UserDefaults, reset: Bool = false) {
+        let migrationKey = MenuBarControlRole.identifierPrefix + "positionsV2"
+        guard reset || !defaults.bool(forKey: migrationKey) else { return }
+        let prefix = MenuBarControlRole.identifierPrefix
+        for key in defaults.dictionaryRepresentation().keys {
+            for kind in ["Preferred Position", "Visible", "VisibleCC"] {
+                let base = "NSStatusItem \(kind) " + prefix
+                if key.hasPrefix(base + "filler.") || MenuBarControlRole.allCases.contains(where: { key == base + $0.rawValue }) {
+                    defaults.removeObject(forKey: key)
+                }
+            }
+        }
+        for role in MenuBarControlRole.allCases {
+            defaults.set(role.defaultPreferredPosition, forKey: role.preferredPositionKey)
+        }
+        defaults.set(true, forKey: migrationKey)
     }
 
     static func validateControlOrder(toggleFrame: CGRect?, hiddenFrame: CGRect?,
@@ -133,5 +140,34 @@ enum MenuBarManagerSupport {
     private static func usableFrame(_ frame: CGRect?) -> CGRect? {
         guard let frame, !frame.isNull, frame.width > 0 else { return nil }
         return frame
+    }
+}
+
+/// MenuBarAgent can restrict other applications only as a whole. A bundle
+/// straddling a boundary follows its leftmost icon.
+enum MenuBarOwner: Hashable, Sendable {
+    case application(String)
+    case system(Int)
+    case local(String)
+}
+
+struct MenuBarSections: Equatable, Sendable {
+    var hidden: Set<MenuBarOwner> = []
+    var alwaysHidden: Set<MenuBarOwner> = []
+
+    init?(positions: [MenuBarOwner: CGFloat], toggle: CGFloat, always: CGFloat?) {
+        guard toggle.isFinite, always.map({ $0 < toggle }) ?? true else { return nil }
+        for (owner, x) in positions where x < toggle {
+            if let always, x < always {
+                alwaysHidden.insert(owner)
+            } else {
+                hidden.insert(owner)
+            }
+        }
+    }
+
+    func concealed(expanded: Bool, alwaysExpanded: Bool) -> Set<MenuBarOwner> {
+        if alwaysExpanded { return [] }
+        return expanded ? alwaysHidden : hidden.union(alwaysHidden)
     }
 }
