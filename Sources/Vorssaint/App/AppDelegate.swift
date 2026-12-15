@@ -213,6 +213,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
                     .middleClick, .windowMaximizer, .keyboardDebounce, .windowLayout,
                     .textSnippets, .brightness, .radialMenu, .mouseButtonShortcuts,
                     .mouseClickDebounce, .superKey, .quitWindowProtection, .mixer, .musicBlock, .notch,
+                    .menuBarManager,
                 ])
             }
             .store(in: &cancellables)
@@ -228,7 +229,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
             .removeDuplicates()
             .receive(on: DispatchQueue.main)
             .sink { _ in
-                FeatureRuntime.shared.sync([.dockPreview, .screenRecorder])
+                FeatureRuntime.shared.sync([.dockPreview, .screenRecorder, .menuBarManager])
             }
             .store(in: &cancellables)
 
@@ -363,6 +364,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         isTerminating = true
         InputSourceBorrow.restore()
         if AppFeature.notch.isAvailable { NotchService.shared.stop(restoreCapture: false) }
+        if AppFeature.menuBarManager.isAvailable { MenuBarManagerService.shared.tearDown() }
         // Quitting properly means the start worked, whenever it happened.
         endStartupWatch()
         if AppFeature.brightness.isAvailable {
@@ -2219,6 +2221,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         // (and then trip the "still hidden" alert).
         UserDefaults.standard.set(false, forKey: DefaultsKey.menuBarHideIconWithMetrics)
         UserDefaults.standard.set(false, forKey: DefaultsKey.notchHidesMenuBarIcon)
+        if AppFeature.menuBarManager.isAvailable {
+            MenuBarManagerService.shared.temporarilyRevealForAppRecovery()
+        }
         guard !isReshowingStatusItem else { return }
         isReshowingStatusItem = true
         statusController?.recreateStatusItem()
@@ -2319,12 +2324,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     /// localized app name.
     private static let menuBarManagerBundlePrefixes = [
         "com.jordanbaird.Ice",
+        "com.stonerl.Thaw",
+        "com.thaw-app.Thaw",
         "com.surteesstudios.Bartender",
         "com.dwarvesv.minimalbar",
         "com.mortenjust.Dozer",
     ]
 
     private static func runningMenuBarManagerName() -> String? {
+        if AppFeature.menuBarManager.isAvailable, MenuBarManagerService.shared.isHidingStatusItems() {
+            return AppInfo.name
+        }
         for app in NSWorkspace.shared.runningApplications {
             guard let bundleID = app.bundleIdentifier else { continue }
             if menuBarManagerBundlePrefixes.contains(where: { bundleID.hasPrefix($0) }) {

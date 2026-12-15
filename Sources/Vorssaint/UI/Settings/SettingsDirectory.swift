@@ -246,6 +246,7 @@ enum SettingsDirectory {
         let brightness = FeatureStrings.brightness(language)
         let bluetooth = FeatureStrings.bluetoothSleep(language)
         let barStyle = FeatureStrings.menuBarAppearance(language)
+        let menuBarManager = FeatureStrings.menuBarManager(language)
         let previews = FeatureStrings.windowPreviewExclusions(language)
         let notch = FeatureStrings.notch(language)
         let notchEditor = FeatureStrings.notchEditor(language)
@@ -596,6 +597,35 @@ enum SettingsDirectory {
                                                  FeatureStrings.commandBar(language).searchPlaceholder,
                                                  FeatureStrings.commandBar(language).appCenterTitle,
                                                  FeatureStrings.commandBar(language).appAliasLabel]),
+                SettingsDirectoryItem(page: .menuBarManager,
+                                      title: menuBarManager.pageTitle,
+                                      icon: AppFeature.menuBarManager.symbolName,
+                                      keywords: [
+                                          menuBarManager.enableTitle,
+                                          menuBarManager.toolsCardTitle,
+                                          menuBarManager.openLayoutEditorButton,
+                                          menuBarManager.openSearchButton,
+                                          menuBarManager.resetControlPositionsButton,
+                                          menuBarManager.sectionsCardTitle,
+                                          menuBarManager.alwaysHiddenTitle,
+                                          menuBarManager.toggleIconStyleTitle,
+                                          menuBarManager.secondaryBarTitle,
+                                          menuBarManager.behaviorCardTitle,
+                                          menuBarManager.showOnHoverTitle,
+                                          menuBarManager.hoverDelayTitle,
+                                          menuBarManager.showOnScrollTitle,
+                                          menuBarManager.rehideStrategyTitle,
+                                          menuBarManager.rehideDelayTitle,
+                                          menuBarManager.spacingCardTitle,
+                                          menuBarManager.itemSpacingTitle,
+                                          menuBarManager.shortcutsCardTitle,
+                                          menuBarManager.shortcutToggleHidden,
+                                          menuBarManager.shortcutToggleAlwaysHidden,
+                                          menuBarManager.shortcutSearch,
+                                          menuBarManager.shortcutLayoutEditor,
+                                          menuBarManager.permissionsCardTitle,
+                                          "thaw", "ice", "menu bar", "hide icons", "reorganize", "organizer", "notch",
+                                      ]),
                 SettingsDirectoryItem(page: .quickTools, title: s.quickToolsTab, icon: "wand.and.rays",
                                        featureKeywords: [
                                         (.quickLauncher, [s.launcherName]),

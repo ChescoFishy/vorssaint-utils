@@ -62,7 +62,9 @@ struct MetricsTests {
                 AppManagementFeatureTests.run(suite)
                 DiskImageHomebrewTests.run(suite)
                 AppUsageMeasurementTests.run(suite)
+                MenuBarManagerTests.run(suite)
             }),
+            ("menu-bar-manager", { MenuBarManagerTests.run(suite) }),
             ("window-layout", { WindowLayoutFeatureTests.run(suite) }),
             ("media", { MediaFeatureTests.run(suite) }),
             ("media-layout", { MediaWorkspaceLayoutTests.run(suite) }),

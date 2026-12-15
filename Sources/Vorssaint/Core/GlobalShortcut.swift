@@ -257,6 +257,16 @@ struct GlobalShortcut: Equatable, Hashable {
     // takes it over keeps the muscle memory and only the grid changes.
     static let commandBarEmojiDefault = GlobalShortcut(keyCode: Int64(kVK_Space),
                                                        modifiers: [.control, .command])
+    // Menu Bar Manager shortcuts on the free control-option-shift layer; each
+    // stays off until the user enables it.
+    static let menuBarToggleHiddenDefault = GlobalShortcut(keyCode: Int64(kVK_ANSI_B),
+                                                           modifiers: [.control, .option, .shift])
+    static let menuBarToggleAlwaysHiddenDefault = GlobalShortcut(keyCode: Int64(kVK_ANSI_A),
+                                                                 modifiers: [.control, .option, .shift])
+    static let menuBarSearchDefault = GlobalShortcut(keyCode: Int64(kVK_ANSI_M),
+                                                     modifiers: [.control, .option, .shift])
+    static let menuBarLayoutEditorDefault = GlobalShortcut(keyCode: Int64(kVK_ANSI_L),
+                                                           modifiers: [.control, .option, .shift])
 
     static func saved(for key: String, fallback: GlobalShortcut) -> GlobalShortcut {
         if let raw = UserDefaults.standard.string(forKey: key),
@@ -772,6 +782,10 @@ enum GlobalShortcutRole: CaseIterable, Identifiable {
     case keyboardBrightnessIncrease
     case pointerNextDisplay
     case notch
+    case menuBarToggleHidden
+    case menuBarToggleAlwaysHidden
+    case menuBarSearch
+    case menuBarLayoutEditor
 
     var id: String { storageKey }
 
@@ -813,6 +827,10 @@ enum GlobalShortcutRole: CaseIterable, Identifiable {
         case .keyboardBrightnessIncrease: return DefaultsKey.keyboardBrightnessIncreaseShortcut
         case .pointerNextDisplay: return DefaultsKey.pointerDisplayShortcut
         case .notch: return DefaultsKey.notchShortcut
+        case .menuBarToggleHidden: return DefaultsKey.menuBarToggleHiddenShortcut
+        case .menuBarToggleAlwaysHidden: return DefaultsKey.menuBarToggleAlwaysHiddenShortcut
+        case .menuBarSearch: return DefaultsKey.menuBarSearchShortcut
+        case .menuBarLayoutEditor: return DefaultsKey.menuBarLayoutEditorShortcut
         }
     }
 
@@ -854,6 +872,10 @@ enum GlobalShortcutRole: CaseIterable, Identifiable {
         case .keyboardBrightnessIncrease: return .keyboardBrightnessIncreaseDefault
         case .pointerNextDisplay: return .pointerNextDisplayDefault
         case .notch: return .notchDefault
+        case .menuBarToggleHidden: return .menuBarToggleHiddenDefault
+        case .menuBarToggleAlwaysHidden: return .menuBarToggleAlwaysHiddenDefault
+        case .menuBarSearch: return .menuBarSearchDefault
+        case .menuBarLayoutEditor: return .menuBarLayoutEditorDefault
         }
     }
 
@@ -944,6 +966,14 @@ enum GlobalShortcutRole: CaseIterable, Identifiable {
             return FeatureStrings.brightness(L10n.shared.language).keyboardBrightnessIncrease
         case .pointerNextDisplay: return PointerDisplayStrings.localized(L10n.shared.language).title
         case .notch: return FeatureStrings.notch(L10n.shared.language).title
+        case .menuBarToggleHidden:
+            return FeatureStrings.menuBarManager(L10n.shared.language).shortcutToggleHidden
+        case .menuBarToggleAlwaysHidden:
+            return FeatureStrings.menuBarManager(L10n.shared.language).shortcutToggleAlwaysHidden
+        case .menuBarSearch:
+            return FeatureStrings.menuBarManager(L10n.shared.language).shortcutSearch
+        case .menuBarLayoutEditor:
+            return FeatureStrings.menuBarManager(L10n.shared.language).shortcutLayoutEditor
         }
     }
 
@@ -1010,6 +1040,14 @@ enum GlobalShortcutRole: CaseIterable, Identifiable {
             return [DefaultsKey.keyboardBrightnessShortcutsEnabled]
         case .pointerNextDisplay: return [DefaultsKey.pointerDisplayEnabled]
         case .notch: return [DefaultsKey.notchEnabled, DefaultsKey.notchShortcutEnabled]
+        case .menuBarToggleHidden:
+            return [DefaultsKey.menuBarManagerEnabled, DefaultsKey.menuBarToggleHiddenShortcutEnabled]
+        case .menuBarToggleAlwaysHidden:
+            return [DefaultsKey.menuBarManagerEnabled, DefaultsKey.menuBarToggleAlwaysHiddenShortcutEnabled]
+        case .menuBarSearch:
+            return [DefaultsKey.menuBarManagerEnabled, DefaultsKey.menuBarSearchShortcutEnabled]
+        case .menuBarLayoutEditor:
+            return [DefaultsKey.menuBarManagerEnabled, DefaultsKey.menuBarLayoutEditorShortcutEnabled]
         }
     }
 
@@ -1044,6 +1082,8 @@ enum GlobalShortcutRole: CaseIterable, Identifiable {
         case .keyboardBrightnessDecrease, .keyboardBrightnessIncrease: return .brightness
         case .pointerNextDisplay: return .windowLayout
         case .notch: return .notch
+        case .menuBarToggleHidden, .menuBarToggleAlwaysHidden, .menuBarSearch, .menuBarLayoutEditor:
+            return .menuBarManager
         }
     }
 

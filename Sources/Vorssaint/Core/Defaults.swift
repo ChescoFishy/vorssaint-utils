@@ -370,6 +370,23 @@ enum DefaultsKey {
     // Findings already announced once, so a pending update nobody installs
     // does not speak up again after every relaunch.
     static let appUpdatesNotifiedIDs = "appUpdatesNotifiedIDs"
+    static let menuBarManagerEnabled = "menuBarManagerEnabled"
+    static let menuBarAlwaysHiddenEnabled = "menuBarAlwaysHiddenEnabled"
+    static let menuBarToggleIconStyle = "menuBarToggleIconStyle"
+    static let menuBarSecondaryBarMode = "menuBarSecondaryBarMode"
+    static let menuBarShowOnHover = "menuBarShowOnHover"
+    static let menuBarHoverDelay = "menuBarHoverDelay"
+    static let menuBarShowOnScroll = "menuBarShowOnScroll"
+    static let menuBarRehideStrategy = "menuBarRehideStrategy"
+    static let menuBarRehideDelay = "menuBarRehideDelay"
+    static let menuBarToggleHiddenShortcutEnabled = "menuBarToggleHiddenShortcutEnabled"
+    static let menuBarToggleHiddenShortcut = "menuBarToggleHiddenShortcut"
+    static let menuBarToggleAlwaysHiddenShortcutEnabled = "menuBarToggleAlwaysHiddenShortcutEnabled"
+    static let menuBarToggleAlwaysHiddenShortcut = "menuBarToggleAlwaysHiddenShortcut"
+    static let menuBarSearchShortcutEnabled = "menuBarSearchShortcutEnabled"
+    static let menuBarSearchShortcut = "menuBarSearchShortcut"
+    static let menuBarLayoutEditorShortcutEnabled = "menuBarLayoutEditorShortcutEnabled"
+    static let menuBarLayoutEditorShortcut = "menuBarLayoutEditorShortcut"
     static let panelUtilityMedia = "panelUtilityMedia"
     static let panelUtilityClipboard = "panelUtilityClipboard"
     static let panelUtilityWindowLayout = "panelUtilityWindowLayout"
@@ -1700,6 +1717,23 @@ enum Defaults {
         DefaultsKey.appUpdatesLastCheck: 0.0,
         DefaultsKey.appUpdatesLastCount: 0,
         DefaultsKey.appUpdatesNotifiedIDs: [String](),
+        DefaultsKey.menuBarManagerEnabled: false,
+        DefaultsKey.menuBarAlwaysHiddenEnabled: false,
+        DefaultsKey.menuBarToggleIconStyle: MenuBarToggleIconStyle.chevron.rawValue,
+        DefaultsKey.menuBarSecondaryBarMode: MenuBarSecondaryBarMode.automatic.rawValue,
+        DefaultsKey.menuBarShowOnHover: false,
+        DefaultsKey.menuBarHoverDelay: MenuBarManagerSupport.defaultHoverDelay,
+        DefaultsKey.menuBarShowOnScroll: false,
+        DefaultsKey.menuBarRehideStrategy: MenuBarRehideStrategy.smart.rawValue,
+        DefaultsKey.menuBarRehideDelay: MenuBarManagerSupport.defaultRehideDelay,
+        DefaultsKey.menuBarToggleHiddenShortcutEnabled: false,
+        DefaultsKey.menuBarToggleHiddenShortcut: GlobalShortcut.menuBarToggleHiddenDefault.storageValue,
+        DefaultsKey.menuBarToggleAlwaysHiddenShortcutEnabled: false,
+        DefaultsKey.menuBarToggleAlwaysHiddenShortcut: GlobalShortcut.menuBarToggleAlwaysHiddenDefault.storageValue,
+        DefaultsKey.menuBarSearchShortcutEnabled: false,
+        DefaultsKey.menuBarSearchShortcut: GlobalShortcut.menuBarSearchDefault.storageValue,
+        DefaultsKey.menuBarLayoutEditorShortcutEnabled: false,
+        DefaultsKey.menuBarLayoutEditorShortcut: GlobalShortcut.menuBarLayoutEditorDefault.storageValue,
         DefaultsKey.panelUtilityMedia: true,
         DefaultsKey.panelUtilityClipboard: true,
         DefaultsKey.panelUtilityWindowLayout: true,
