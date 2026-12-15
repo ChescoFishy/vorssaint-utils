@@ -7,12 +7,10 @@ import SwiftUI
 struct MenuBarManagerSettingsView: View {
     @ObservedObject private var l10n = L10n.shared
     @ObservedObject private var service = MenuBarManagerService.shared
-    @ObservedObject private var permissions = Permissions.shared
 
     @AppStorage(DefaultsKey.menuBarManagerEnabled) private var enabled = false
     @AppStorage(DefaultsKey.menuBarAlwaysHiddenEnabled) private var alwaysHiddenEnabled = false
     @AppStorage(DefaultsKey.menuBarToggleIconStyle) private var toggleIconStyleRaw = MenuBarToggleIconStyle.chevron.rawValue
-    @AppStorage(DefaultsKey.menuBarSecondaryBarMode) private var secondaryBarModeRaw = MenuBarSecondaryBarMode.automatic.rawValue
     @AppStorage(DefaultsKey.menuBarShowOnHover) private var showOnHover = false
     @AppStorage(DefaultsKey.menuBarHoverDelay) private var hoverDelay = MenuBarManagerSupport.defaultHoverDelay
     @AppStorage(DefaultsKey.menuBarShowOnScroll) private var showOnScroll = false
@@ -21,14 +19,13 @@ struct MenuBarManagerSettingsView: View {
 
     @AppStorage(DefaultsKey.menuBarToggleHiddenShortcutEnabled) private var toggleHiddenShortcutEnabled = false
     @AppStorage(DefaultsKey.menuBarToggleAlwaysHiddenShortcutEnabled) private var toggleAlwaysHiddenShortcutEnabled = false
-    @AppStorage(DefaultsKey.menuBarSearchShortcutEnabled) private var searchShortcutEnabled = false
-    @AppStorage(DefaultsKey.menuBarLayoutEditorShortcutEnabled) private var layoutEditorShortcutEnabled = false
 
     @State private var spacingDraft: Double = 8
     @State private var isEditingSpacing = false
 
     private var s: MenuBarManagerStrings { FeatureStrings.menuBarManager(l10n.language) }
     private var rehideStrategy: MenuBarRehideStrategy { MenuBarRehideStrategy(rawValue: rehideStrategyRaw) ?? .smart }
+    private var selectedStyle: MenuBarToggleIconStyle { MenuBarToggleIconStyle(rawValue: toggleIconStyleRaw) ?? .chevron }
 
     private func rawBinding<E: RawRepresentable>(_ storage: Binding<String>, fallback: E) -> Binding<E> where E.RawValue == String {
         Binding(get: { E(rawValue: storage.wrappedValue) ?? fallback },
@@ -63,12 +60,11 @@ struct MenuBarManagerSettingsView: View {
 
                 warningBanners
                 masterCard
-                MenuBarInlineLayoutCard()
-                sectionsCard
+                howToUseBanner
+                controlsCard
                 behaviorCard
                 spacingCard
                 shortcutsCard
-                permissionsCard
             }
             .frame(maxWidth: 760).frame(maxWidth: .infinity).padding(22)
         }
@@ -90,7 +86,7 @@ struct MenuBarManagerSettingsView: View {
             warningBanner(symbol: "exclamationmark.triangle.fill", tint: .orange,
                           message: String(format: s.conflictWarningFormat, conflict))
         }
-        if service.isActive && !service.layout.controlOrderValid {
+        if service.isActive && !service.controlOrderValid {
             warningBanner(symbol: "exclamationmark.triangle.fill", tint: .orange,
                           message: s.controlOrderWarning, actionTitle: s.resetControlPositionsButton) {
                 service.resetControlPositions()
@@ -120,31 +116,44 @@ struct MenuBarManagerSettingsView: View {
         }
     }
 
-    private var sectionsCard: some View {
+    private var howToUseBanner: some View {
+        HStack(alignment: .center, spacing: 10) {
+            Image(systemName: selectedStyle.symbolName(expanded: false))
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 24, height: 24)
+                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.accentColor.opacity(0.14)))
+            Text(s.howToUseHint)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.035)))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75))
+    }
+
+    private var controlsCard: some View {
         SettingsCard(title: s.sectionsCardTitle) {
-            SettingsRow(symbol: "eye.slash", title: s.alwaysHiddenTitle, caption: s.alwaysHiddenCaption) {
-                Toggle(s.alwaysHiddenTitle, isOn: $alwaysHiddenEnabled).labelsHidden()
-                    .onChange(of: alwaysHiddenEnabled) { _, _ in service.syncWithPreferences() }
-            }
-            SettingsMenuRow(symbol: "sparkles", title: s.toggleIconStyleTitle,
+            SettingsMenuRow(symbol: selectedStyle.symbolName(expanded: false), title: s.toggleIconStyleTitle,
                             selection: rawBinding($toggleIconStyleRaw, fallback: MenuBarToggleIconStyle.chevron)) {
                 let styles: [(MenuBarToggleIconStyle, String)] = [
-                    (.chevron, s.toggleIconChevron), (.dots, s.toggleIconDots), (.dot, s.toggleIconDot),
-                    (.lines, s.toggleIconLines), (.snowflake, s.toggleIconSnowflake), (.eye, s.toggleIconEye),
+                    (.chevron, s.toggleIconChevron),
+                    (.doubleChevron, s.toggleIconDoubleChevron),
+                    (.dots, s.toggleIconDots),
+                    (.dot, s.toggleIconDot),
+                    (.lines, s.toggleIconLines),
+                    (.snowflake, s.toggleIconSnowflake),
+                    (.eye, s.toggleIconEye),
                 ]
                 ForEach(styles, id: \.0) { style, label in
                     Label(label, systemImage: style.symbolName(expanded: false)).tag(style)
                 }
             }
-            VStack(alignment: .leading, spacing: 5) {
-                SettingsChoiceRow(symbol: "menubar.dock.rectangle", title: s.secondaryBarTitle,
-                                  selection: rawBinding($secondaryBarModeRaw, fallback: MenuBarSecondaryBarMode.automatic)) {
-                    Text(s.secondaryBarAuto).tag(MenuBarSecondaryBarMode.automatic)
-                    Text(s.secondaryBarAlways).tag(MenuBarSecondaryBarMode.always)
-                    Text(s.secondaryBarNever).tag(MenuBarSecondaryBarMode.never)
-                }
-                Text(s.secondaryBarCaption).font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true).padding(.leading, settingsRowTextInset)
+            SettingsRow(symbol: "eye.slash", title: s.alwaysHiddenTitle, caption: s.alwaysHiddenCaption) {
+                Toggle(s.alwaysHiddenTitle, isOn: $alwaysHiddenEnabled).labelsHidden()
+                    .onChange(of: alwaysHiddenEnabled) { _, _ in service.syncWithPreferences() }
             }
             Divider()
             SettingsRow(symbol: "arrow.counterclockwise", title: s.resetControlPositionsButton, caption: s.resetControlPositionsCaption) {
@@ -235,38 +244,6 @@ struct MenuBarManagerSettingsView: View {
                 ShortcutPreferenceRow(role: .menuBarToggleAlwaysHidden, isEnabled: alwaysHiddenEnabled && toggleAlwaysHiddenShortcutEnabled) {
                     service.syncWithPreferences()
                 }.padding(.leading, settingsRowTextInset)
-            }
-            Divider()
-            VStack(alignment: .leading, spacing: 8) {
-                SettingsRow(symbol: "magnifyingglass", title: s.shortcutSearch) {
-                    Toggle(s.shortcutSearch, isOn: $searchShortcutEnabled).labelsHidden()
-                        .onChange(of: searchShortcutEnabled) { _, _ in service.syncWithPreferences() }
-                }
-                ShortcutPreferenceRow(role: .menuBarSearch, isEnabled: searchShortcutEnabled) { service.syncWithPreferences() }
-                    .padding(.leading, settingsRowTextInset)
-            }
-            Divider()
-            VStack(alignment: .leading, spacing: 8) {
-                SettingsRow(symbol: "slider.horizontal.3", title: s.shortcutLayoutEditor) {
-                    Toggle(s.shortcutLayoutEditor, isOn: $layoutEditorShortcutEnabled).labelsHidden()
-                        .onChange(of: layoutEditorShortcutEnabled) { _, _ in service.syncWithPreferences() }
-                }
-                ShortcutPreferenceRow(role: .menuBarLayoutEditor, isEnabled: layoutEditorShortcutEnabled) { service.syncWithPreferences() }
-                    .padding(.leading, settingsRowTextInset)
-            }
-        }
-    }
-
-    private var permissionsCard: some View {
-        SettingsCard(title: s.permissionsCardTitle) {
-            VStack(alignment: .leading, spacing: 6) {
-                PermissionRow(kind: .accessibility)
-                Text(s.accessibilityCaption).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            Divider()
-            VStack(alignment: .leading, spacing: 6) {
-                PermissionRow(kind: .screenRecording)
-                Text(s.screenRecordingCaption).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
     }

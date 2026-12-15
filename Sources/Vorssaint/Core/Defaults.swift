@@ -373,7 +373,6 @@ enum DefaultsKey {
     static let menuBarManagerEnabled = "menuBarManagerEnabled"
     static let menuBarAlwaysHiddenEnabled = "menuBarAlwaysHiddenEnabled"
     static let menuBarToggleIconStyle = "menuBarToggleIconStyle"
-    static let menuBarSecondaryBarMode = "menuBarSecondaryBarMode"
     static let menuBarShowOnHover = "menuBarShowOnHover"
     static let menuBarHoverDelay = "menuBarHoverDelay"
     static let menuBarShowOnScroll = "menuBarShowOnScroll"
@@ -383,10 +382,6 @@ enum DefaultsKey {
     static let menuBarToggleHiddenShortcut = "menuBarToggleHiddenShortcut"
     static let menuBarToggleAlwaysHiddenShortcutEnabled = "menuBarToggleAlwaysHiddenShortcutEnabled"
     static let menuBarToggleAlwaysHiddenShortcut = "menuBarToggleAlwaysHiddenShortcut"
-    static let menuBarSearchShortcutEnabled = "menuBarSearchShortcutEnabled"
-    static let menuBarSearchShortcut = "menuBarSearchShortcut"
-    static let menuBarLayoutEditorShortcutEnabled = "menuBarLayoutEditorShortcutEnabled"
-    static let menuBarLayoutEditorShortcut = "menuBarLayoutEditorShortcut"
     static let panelUtilityMedia = "panelUtilityMedia"
     static let panelUtilityClipboard = "panelUtilityClipboard"
     static let panelUtilityWindowLayout = "panelUtilityWindowLayout"
@@ -1720,7 +1715,6 @@ enum Defaults {
         DefaultsKey.menuBarManagerEnabled: false,
         DefaultsKey.menuBarAlwaysHiddenEnabled: false,
         DefaultsKey.menuBarToggleIconStyle: MenuBarToggleIconStyle.chevron.rawValue,
-        DefaultsKey.menuBarSecondaryBarMode: MenuBarSecondaryBarMode.automatic.rawValue,
         DefaultsKey.menuBarShowOnHover: false,
         DefaultsKey.menuBarHoverDelay: MenuBarManagerSupport.defaultHoverDelay,
         DefaultsKey.menuBarShowOnScroll: false,
@@ -1730,10 +1724,6 @@ enum Defaults {
         DefaultsKey.menuBarToggleHiddenShortcut: GlobalShortcut.menuBarToggleHiddenDefault.storageValue,
         DefaultsKey.menuBarToggleAlwaysHiddenShortcutEnabled: false,
         DefaultsKey.menuBarToggleAlwaysHiddenShortcut: GlobalShortcut.menuBarToggleAlwaysHiddenDefault.storageValue,
-        DefaultsKey.menuBarSearchShortcutEnabled: false,
-        DefaultsKey.menuBarSearchShortcut: GlobalShortcut.menuBarSearchDefault.storageValue,
-        DefaultsKey.menuBarLayoutEditorShortcutEnabled: false,
-        DefaultsKey.menuBarLayoutEditorShortcut: GlobalShortcut.menuBarLayoutEditorDefault.storageValue,
         DefaultsKey.panelUtilityMedia: true,
         DefaultsKey.panelUtilityClipboard: true,
         DefaultsKey.panelUtilityWindowLayout: true,
