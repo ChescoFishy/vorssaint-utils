@@ -600,7 +600,7 @@ final class MenuBarManagerService: ObservableObject {
         workspaceObservers.removeAll()
         if let o = screenObserver { NotificationCenter.default.removeObserver(o); screenObserver = nil }
         languageCancellable?.cancel(); languageCancellable = nil
-        permissionCancellable = nil
+        permissionCancellable?.cancel(); permissionCancellable = nil
     }
 
     private func scheduleSyncWithPreferences() {
@@ -622,7 +622,11 @@ final class MenuBarManagerService: ObservableObject {
             let type = event.type
             let dx = type == .scrollWheel ? event.scrollingDeltaX : 0
             let dy = type == .scrollWheel ? event.scrollingDeltaY : 0
-            Task { @MainActor [weak self] in self?.handleGlobalEvent(type: type, dx: dx, dy: dy) }
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { self?.handleGlobalEvent(type: type, dx: dx, dy: dy) }
+            } else {
+                Task { @MainActor [weak self] in self?.handleGlobalEvent(type: type, dx: dx, dy: dy) }
+            }
         }
         if globalEventMonitor == nil {
             globalEventMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: forward)
@@ -638,9 +642,18 @@ final class MenuBarManagerService: ObservableObject {
     }
 
     private func handleGlobalEvent(type: NSEvent.EventType, dx: CGFloat, dy: CGFloat) {
-        guard isActive, let screen = activeMenuBarScreen() else { return }
-        let sf = cgScreenFrame(for: screen), barH = menuBarHeight(on: screen)
+        guard isActive else { return }
         let mouseAppKit = NSEvent.mouseLocation
+        // Fast path: skip screen/menu-bar math on high-frequency mouse moves far below the bar when idle.
+        if type == .mouseMoved, !isOverClock, !isAnySectionExpanded, hoverDwellTimer == nil {
+            let nearTopBar = NSScreen.screens.contains { s in
+                mouseAppKit.x >= s.frame.minX && mouseAppKit.x <= s.frame.maxX
+                    && mouseAppKit.y >= s.frame.maxY - 48 && mouseAppKit.y <= s.frame.maxY + 2
+            }
+            if !nearTopBar { return }
+        }
+        guard let screen = activeMenuBarScreen() else { return }
+        let sf = cgScreenFrame(for: screen), barH = menuBarHeight(on: screen)
         let mouseCG = CGPoint(x: mouseAppKit.x, y: primaryTopY() - mouseAppKit.y)
         let inBar = CGRect(x: sf.minX, y: sf.minY, width: sf.width, height: barH).contains(mouseCG)
 
@@ -672,7 +685,11 @@ final class MenuBarManagerService: ObservableObject {
             let over = inMenuBar && mouseCG.x >= sf.maxX - clockWidth
             if over != isOverClock {
                 isOverClock = over
-                if over { visibility.clear() } else { applyAgentVisibility() }
+                if over {
+                    visibility.clear()
+                } else {
+                    visibility.apply(concealedOwners) { [weak self] in self?.revealOnFailure() }
+                }
             }
         }
         if showOnHoverEnabled && !isHiddenSectionExpanded && inMenuBar {
@@ -745,8 +762,9 @@ final class MenuBarManagerService: ObservableObject {
                 guard let self else { return }
                 self.timedRehideTimer = nil
                 guard self.isActive, self.isAnySectionExpanded, self.rehideStrategy == .timed else { return }
-                let barH = self.activeMenuBarScreen().map { self.menuBarHeight(on: $0) } ?? 30
-                let topY = self.activeMenuBarScreen().map { self.cgScreenFrame(for: $0).minY } ?? 0
+                let screen = self.activeMenuBarScreen()
+                let barH = screen.map { self.menuBarHeight(on: $0) } ?? 30
+                let topY = screen.map { self.cgScreenFrame(for: $0).minY } ?? 0
                 if Self.hasAnyOpenPopupMenu(menuBarHeight: barH, menuBarTopCG: topY) { self.restartTimedRehideTimer(); return }
                 self.hideAllSections()
             }
@@ -765,8 +783,9 @@ final class MenuBarManagerService: ObservableObject {
         lastLeftMenuMeasureUptime = 0
         let ownPID = ProcessInfo.processInfo.processIdentifier
         if isActive, isAnySectionExpanded, rehideStrategy == .smart, pid != ownPID {
-            let barH = activeMenuBarScreen().map { menuBarHeight(on: $0) } ?? 30
-            let topY = activeMenuBarScreen().map { cgScreenFrame(for: $0).minY } ?? 0
+            let screen = activeMenuBarScreen()
+            let barH = screen.map { menuBarHeight(on: $0) } ?? 30
+            let topY = screen.map { cgScreenFrame(for: $0).minY } ?? 0
             if !Self.hasAnyOpenPopupMenu(menuBarHeight: barH, menuBarTopCG: topY) { hideAllSections() }
         }
     }
