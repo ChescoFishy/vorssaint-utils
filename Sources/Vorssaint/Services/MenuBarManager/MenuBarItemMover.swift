@@ -6,14 +6,16 @@ import ApplicationServices
 import CoreGraphics
 import Foundation
 
-/// Serialized actor synthesizing `Cmd+Drag` moves and click forwarding with guaranteed cursor restore.
+/// Serialized actor synthesizing `Cmd+Drag` moves and click forwarding with guaranteed cursor & modifier restore.
 actor MenuBarItemMover {
     enum MoveOutcome: Equatable, Sendable {
         case moved, immovableOrUnchanged, accessibilityRequired, itemNotFound
     }
 
-    private static let attemptPacingsNs: [UInt64] = [20_000_000, 35_000_000]
-    private static let dragSteps = 4
+    private static let commandKeyCode: CGKeyCode = 55 // Left Command
+    private static let attemptPacingsNs: [UInt64] = [35_000_000, 55_000_000]
+    private static let dragSteps = 12
+    private static let stepIntervalNs: UInt64 = 12_000_000
 
     private func withIsolatedPointer<T>(_ body: () async throws -> T) async rethrows -> T {
         let deadline = ProcessInfo.processInfo.systemUptime + 0.15
@@ -39,55 +41,77 @@ actor MenuBarItemMover {
         event.post(tap: .cghidEventTap)
     }
 
-    func moveItem(windowID: CGWindowID, from initialStartFrame: CGRect, to targetPoint: CGPoint) async -> MoveOutcome {
+    private func postCommandKey(down: Bool, source: CGEventSource) {
+        guard let event = CGEvent(keyboardEventSource: source, virtualKey: Self.commandKeyCode, keyDown: down) else { return }
+        event.flags = down ? .maskCommand : []
+        event.setIntegerValueField(.eventSourceUserData, value: MenuBarManagerSupport.syntheticEventTag)
+        event.post(tap: .cghidEventTap)
+    }
+
+    func moveItem(windowID: CGWindowID, from initialStartFrame: CGRect, to targetPoint: CGPoint,
+                  liveFrameProvider: (@Sendable () -> CGRect?)? = nil) async -> MoveOutcome {
         guard AXIsProcessTrusted() else { return .accessibilityRequired }
-        guard let source = CGEventSource(stateID: .privateState) else { return .immovableOrUnchanged }
+        guard let source = CGEventSource(stateID: .hidSystemState) ?? CGEventSource(stateID: .privateState) else {
+            return .immovableOrUnchanged
+        }
+
+        let resolveFrame: () -> CGRect? = {
+            if windowID != 0 { return MenuBarItemDiscovery.liveFrame(forWindowID: windowID) }
+            if let provided = liveFrameProvider?() { return provided }
+            return initialStartFrame.isEmpty ? nil : initialStartFrame
+        }
         if windowID != 0, MenuBarItemDiscovery.liveFrame(forWindowID: windowID) == nil { return .itemNotFound }
 
         for pacingNs in Self.attemptPacingsNs {
             guard !Task.isCancelled else { return .immovableOrUnchanged }
-            let currentFrame: CGRect
-            if windowID != 0 {
-                guard let live = MenuBarItemDiscovery.liveFrame(forWindowID: windowID) else { return .itemNotFound }
-                currentFrame = live
-            } else if !initialStartFrame.isEmpty {
-                currentFrame = initialStartFrame
-            } else {
-                return .itemNotFound
-            }
+            guard let currentFrame = resolveFrame(), !currentFrame.isEmpty else { return .itemNotFound }
 
             let start = CGPoint(x: currentFrame.midX, y: currentFrame.midY)
             if abs(start.x - targetPoint.x) < 3 { return .moved }
 
             await withIsolatedPointer {
                 CGWarpMouseCursorPosition(start)
+                postMouse(.mouseMoved, at: start, button: .left, flags: [], source: source)
+                try? await Task.sleep(nanoseconds: 20_000_000)
+
+                postCommandKey(down: true, source: source)
+                defer { postCommandKey(down: false, source: source) }
+                try? await Task.sleep(nanoseconds: 20_000_000)
+
                 postMouse(.leftMouseDown, at: start, button: .left, flags: .maskCommand, source: source)
                 try? await Task.sleep(nanoseconds: pacingNs)
+
                 for step in 1...Self.dragSteps {
                     let t = CGFloat(step) / CGFloat(Self.dragSteps)
-                    let p = CGPoint(x: start.x + (targetPoint.x - start.x) * t, y: start.y + (targetPoint.y - start.y) * t)
+                    let p = CGPoint(x: start.x + (targetPoint.x - start.x) * t,
+                                    y: start.y + (targetPoint.y - start.y) * t)
+                    CGWarpMouseCursorPosition(p)
                     postMouse(.leftMouseDragged, at: p, button: .left, flags: .maskCommand, source: source)
-                    try? await Task.sleep(nanoseconds: 10_000_000)
+                    try? await Task.sleep(nanoseconds: Self.stepIntervalNs)
                 }
+
                 try? await Task.sleep(nanoseconds: pacingNs)
                 postMouse(.leftMouseUp, at: targetPoint, button: .left, flags: .maskCommand, source: source)
-                try? await Task.sleep(nanoseconds: 35_000_000)
+                try? await Task.sleep(nanoseconds: 25_000_000)
             }
 
-            if windowID == 0 { return .moved }
-            if let updated = MenuBarItemDiscovery.liveFrame(forWindowID: windowID),
-               abs(updated.minX - currentFrame.minX) >= 4 {
+            try? await Task.sleep(nanoseconds: 80_000_000)
+            if let updated = resolveFrame(), abs(updated.minX - currentFrame.minX) >= 4 {
                 return .moved
             }
+            if windowID == 0 && liveFrameProvider == nil { return .moved }
         }
         return .immovableOrUnchanged
     }
 
     func clickPoint(_ point: CGPoint, rightClick: Bool) async -> Bool {
-        guard AXIsProcessTrusted(), let source = CGEventSource(stateID: .privateState) else { return false }
+        guard AXIsProcessTrusted(),
+              let source = CGEventSource(stateID: .hidSystemState) ?? CGEventSource(stateID: .privateState) else { return false }
         let button: CGMouseButton = rightClick ? .right : .left
         await withIsolatedPointer {
             CGWarpMouseCursorPosition(point)
+            postMouse(.mouseMoved, at: point, button: .left, flags: [], source: source)
+            try? await Task.sleep(nanoseconds: 15_000_000)
             postMouse(rightClick ? .rightMouseDown : .leftMouseDown, at: point, button: button, flags: [], source: source)
             try? await Task.sleep(nanoseconds: 25_000_000)
             postMouse(rightClick ? .rightMouseUp : .leftMouseUp, at: point, button: button, flags: [], source: source)

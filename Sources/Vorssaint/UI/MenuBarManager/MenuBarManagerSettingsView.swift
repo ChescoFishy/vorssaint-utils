@@ -63,7 +63,7 @@ struct MenuBarManagerSettingsView: View {
 
                 warningBanners
                 masterCard
-                toolsCard
+                MenuBarInlineLayoutCard()
                 sectionsCard
                 behaviorCard
                 spacingCard
@@ -120,22 +120,6 @@ struct MenuBarManagerSettingsView: View {
         }
     }
 
-    private var toolsCard: some View {
-        SettingsCard(title: s.toolsCardTitle) {
-            HStack(spacing: 10) {
-                Button { service.openLayoutOrganizer() } label: {
-                    Label(s.openLayoutEditorButton, systemImage: "slider.horizontal.3")
-                }.buttonStyle(.borderedProminent)
-                Button { service.openSearchPanel() } label: {
-                    Label(s.openSearchButton, systemImage: "magnifyingglass")
-                }.buttonStyle(.bordered)
-            }
-            SettingsRow(symbol: "arrow.counterclockwise", title: s.resetControlPositionsButton, caption: s.resetControlPositionsCaption) {
-                Button(l10n.s.shortcutReset) { service.resetControlPositions() }.controlSize(.small)
-            }
-        }
-    }
-
     private var sectionsCard: some View {
         SettingsCard(title: s.sectionsCardTitle) {
             SettingsRow(symbol: "eye.slash", title: s.alwaysHiddenTitle, caption: s.alwaysHiddenCaption) {
@@ -161,6 +145,10 @@ struct MenuBarManagerSettingsView: View {
                 }
                 Text(s.secondaryBarCaption).font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true).padding(.leading, settingsRowTextInset)
+            }
+            Divider()
+            SettingsRow(symbol: "arrow.counterclockwise", title: s.resetControlPositionsButton, caption: s.resetControlPositionsCaption) {
+                Button(l10n.s.shortcutReset) { service.resetControlPositions() }.controlSize(.small)
             }
         }
     }

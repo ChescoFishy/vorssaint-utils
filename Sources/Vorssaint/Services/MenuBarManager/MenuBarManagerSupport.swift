@@ -11,11 +11,13 @@ enum MenuBarSectionID: String, CaseIterable, Codable, Hashable, Sendable {
 enum MenuBarControlRole: String, CaseIterable, Codable, Hashable, Sendable {
     case toggle, hiddenSeparator, alwaysHiddenSeparator
 
+    static let identifierPrefix = "VorssaintMenuBarManager."
+
     var autosaveName: String {
         switch self {
-        case .toggle: return "VorssaintMenuBarManager.toggle"
-        case .hiddenSeparator: return "VorssaintMenuBarManager.hiddenSeparator"
-        case .alwaysHiddenSeparator: return "VorssaintMenuBarManager.alwaysHiddenSeparator"
+        case .toggle: return "\(Self.identifierPrefix)toggle"
+        case .hiddenSeparator: return "\(Self.identifierPrefix)hiddenSeparator"
+        case .alwaysHiddenSeparator: return "\(Self.identifierPrefix)alwaysHiddenSeparator"
         }
     }
 
@@ -98,7 +100,11 @@ struct MenuBarItemSnapshot: Identifiable, Hashable, Sendable {
             return MenuBarManagerSupport.humanSystemUIServerTitle(meaningful)
                 ?? meaningful ?? (owner.isEmpty ? "SystemUIServer" : owner)
         }
-        if !owner.isEmpty { return owner }
+        if !owner.isEmpty {
+            if owner.caseInsensitiveCompare("PasswordsMenuBarExtra") == .orderedSame { return "Passwords" }
+            if owner.caseInsensitiveCompare("SSMenuAgent") == .orderedSame { return "Screen Sharing" }
+            return owner
+        }
         if let meaningful { return meaningful }
         if let tail = bundleIdentifier?.split(separator: ".").last.map(String.init), !tail.isEmpty { return tail }
         return "Menu Bar Item"
@@ -218,7 +224,20 @@ enum MenuBarManagerSupport {
     static let collapsedSeparatorLength: CGFloat = 10_000
     static let expandedSeparatorLength: CGFloat = 18
     static let toggleItemLength: CGFloat = 24
+    static let macOS27MaxSingleSpacerLength: CGFloat = 950
+    static let macOS27SlotPadding: CGFloat = 16
     static let syntheticEventTag: Int64 = 0x5653_4D42 // "VSMB"
+
+    /// Splits the available menu bar gap into `1...3` spacer lengths that stay under macOS 27
+    /// `MenuBarAgent`'s per-item 1000pt cap and never overflow past the left app menu boundary.
+    static func macOS27SpacerLengths(availableGap: CGFloat) -> [CGFloat] {
+        let usable = max(140, availableGap.rounded(.down))
+        let maxSlot = macOS27MaxSingleSpacerLength + macOS27SlotPadding
+        let count = min(3, max(1, Int(ceil(usable / maxSlot))))
+        let perSlot = (usable / CGFloat(count)).rounded(.down)
+        let length = min(macOS27MaxSingleSpacerLength, max(120, perSlot - macOS27SlotPadding))
+        return Array(repeating: length, count: count)
+    }
 
     static let minRehideDelay: Double = 2
     static let maxRehideDelay: Double = 30
@@ -239,7 +258,8 @@ enum MenuBarManagerSupport {
         "hearing": "Hearing", "audiovideomodule": "Recording Indicator",
     ]
     private static let immovableBundles: Set<String> = [
-        "com.apple.siri", "com.apple.siri.agent", "com.apple.menuextra.clock", "com.apple.screencaptureui",
+        "com.apple.siri", "com.apple.siri.agent", "com.apple.menuextra.clock",
+        "com.apple.menuextra.controlcenter", "com.apple.screencaptureui",
     ]
     private static let immovableOwners: Set<String> = ["window server", "windowserver", "siri", "systemstatus"]
     private static let immovableTitlePrefixes = ["bentobox", "audiovideomodule", "systemstatus", "privacyindicator"]

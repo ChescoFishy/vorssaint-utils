@@ -434,5 +434,20 @@ enum MenuBarManagerTests {
                      && MenuBarManagerSupport.clampItemSpacing(8) == 8
                      && MenuBarManagerSupport.clampItemSpacing(50) == 24,
                      "clampItemSpacing bounds [0, 24]")
+
+        // macOS 27 spacer chunking stays under MenuBarAgent's 1000pt single-item cap and fits within available gap.
+        let narrow = MenuBarManagerSupport.macOS27SpacerLengths(availableGap: 680)
+        let wide = MenuBarManagerSupport.macOS27SpacerLengths(availableGap: 1860)
+        suite.expect(narrow.count == 1 && narrow[0] <= MenuBarManagerSupport.macOS27MaxSingleSpacerLength && narrow[0] >= 600,
+                     "narrow notch display uses single macOS 27 spacer")
+        suite.expect(wide.count == 2 && wide.allSatisfy { $0 <= MenuBarManagerSupport.macOS27MaxSingleSpacerLength }
+                     && wide.reduce(0, +) + CGFloat(wide.count) * MenuBarManagerSupport.macOS27SlotPadding <= 1860,
+                     "wide display splits macOS 27 spacer across two chunks fitting inside gap")
+        suite.expect(MenuBarManagerSupport.isImmovableSystemItem(
+            bundleIdentifier: "com.apple.menuextra.controlcenter", ownerName: "Control Center", title: "Control Center"
+        ), "macOS 27 Control Center menuextra is immovable")
+        suite.expect(snap("pw", owner: "PasswordsMenuBarExtra", title: nil).displayName == "Passwords"
+                     && snap("ss", owner: "SSMenuAgent", title: nil).displayName == "Screen Sharing",
+                     "humanizes macOS 27 PasswordsMenuBarExtra and SSMenuAgent names")
     }
 }
