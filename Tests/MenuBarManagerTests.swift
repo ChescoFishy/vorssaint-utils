@@ -6,6 +6,17 @@ import Foundation
 
 enum MenuBarManagerTests {
     static func run(_ suite: TestSuite) {
+        let expectedPermissions: [AppPermission]
+        if #available(macOS 27, *) {
+            expectedPermissions = [.accessibility]
+        } else {
+            expectedPermissions = []
+        }
+        suite.expect(AppFeature.menuBarManager.permissions == expectedPermissions
+                     && AppFeature.menuBarManager.onboardingPermissions == expectedPermissions
+                     && AppFeature.onboardingPermissions(for: [.menuBarManager]) == expectedPermissions,
+                     "menu bar manager aligns its runtime and onboarding permissions")
+
         let roles = MenuBarControlRole.allCases
         suite.expect(roles.count == 3 && Set(roles.map(\.autosaveName)).count == 3 && Set(roles.map(\.preferredPositionKey)).count == 3,
                      "MenuBarControlRole has 3 unique deterministic roles")

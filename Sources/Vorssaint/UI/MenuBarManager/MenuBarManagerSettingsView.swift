@@ -70,8 +70,13 @@ struct MenuBarManagerSettingsView: View {
     @ViewBuilder
     private var warningBanners: some View {
         if #available(macOS 27, *), enabled {
-            if !permissions.accessibility { PermissionRow(kind: .accessibility) }
-            else if service.visibilityUnavailable { warningBanner("exclamationmark.triangle.fill", .orange, s.unavailable) }
+            if !permissions.accessibility {
+                SettingsCard(title: l10n.s.permissionRequired) {
+                    PermissionRow(.accessibility)
+                }
+            } else if service.visibilityUnavailable {
+                warningBanner("exclamationmark.triangle.fill", .orange, s.unavailable)
+            }
         }
         if service.allowanceState == .disallowed { warningBanner("exclamationmark.octagon.fill", .red, s.allowanceWarning) }
         if let conflict = service.conflictingManagerName {
