@@ -1057,17 +1057,21 @@ final class MenuBarManagerService: ObservableObject {
         return NSScreen.withMouse ?? toggleItem?.button?.window?.screen ?? NSScreen.main ?? NSScreen.withMenuBar ?? NSScreen.screens.first
     }
 
+    private static func validWindowID(for window: NSWindow?) -> CGWindowID? {
+        guard let num = window?.windowNumber, num > 0, let wid = CGWindowID(exactly: num) else { return nil }
+        return wid
+    }
+
     private func controlWindowIDs() -> Set<CGWindowID> {
         Set([toggleItem, hiddenSeparatorItem, alwaysHiddenSeparatorItem].compactMap {
-            let n = $0?.button?.window?.windowNumber ?? 0
-            return n > 0 ? CGWindowID(n) : nil
+            Self.validWindowID(for: $0?.button?.window)
         })
     }
 
     private func controlFrameCG(for item: NSStatusItem?, screenContext ctx: MenuBarItemDiscovery.ScreenContext) -> CGRect? {
         guard let win = item?.button?.window else { return nil }
         let cg: CGRect
-        if win.windowNumber > 0, let live = MenuBarItemDiscovery.liveFrame(forWindowID: CGWindowID(win.windowNumber)) {
+        if let wid = Self.validWindowID(for: win), let live = MenuBarItemDiscovery.liveFrame(forWindowID: wid) {
             cg = live
         } else {
             let f = win.frame
