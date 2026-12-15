@@ -17,7 +17,6 @@ struct MenuBarManagerSettingsView: View {
     @AppStorage(DefaultsKey.menuBarShowOnScroll) private var showOnScroll = false
     @AppStorage(DefaultsKey.menuBarRehideStrategy) private var rehideStrategyRaw = MenuBarRehideStrategy.smart.rawValue
     @AppStorage(DefaultsKey.menuBarRehideDelay) private var rehideDelay = MenuBarManagerSupport.defaultRehideDelay
-
     @AppStorage(DefaultsKey.menuBarToggleHiddenShortcutEnabled) private var toggleHiddenShortcutEnabled = false
     @AppStorage(DefaultsKey.menuBarToggleAlwaysHiddenShortcutEnabled) private var toggleAlwaysHiddenShortcutEnabled = false
 
@@ -29,26 +28,13 @@ struct MenuBarManagerSettingsView: View {
     private var selectedStyle: MenuBarToggleIconStyle { MenuBarToggleIconStyle(rawValue: toggleIconStyleRaw) ?? .chevron }
 
     private func rawBinding<E: RawRepresentable>(_ storage: Binding<String>, fallback: E) -> Binding<E> where E.RawValue == String {
-        Binding(get: { E(rawValue: storage.wrappedValue) ?? fallback },
-                set: { storage.wrappedValue = $0.rawValue; service.syncWithPreferences() })
+        Binding(get: { E(rawValue: storage.wrappedValue) ?? fallback }, set: { storage.wrappedValue = $0.rawValue; service.syncWithPreferences() })
     }
-
     private func clampedBinding(_ storage: Binding<Double>, clamp: @escaping (Double) -> Double) -> Binding<Double> {
-        Binding(get: { clamp(storage.wrappedValue) },
-                set: { storage.wrappedValue = clamp($0); service.syncWithPreferences() })
+        Binding(get: { clamp(storage.wrappedValue) }, set: { storage.wrappedValue = clamp($0); service.syncWithPreferences() })
     }
-
-    private var spacingSliderBinding: Binding<Double> {
-        Binding(get: { spacingDraft }, set: { val in
-            let clamped = Double(MenuBarManagerSupport.clampItemSpacing(Int(val.rounded())))
-            spacingDraft = clamped
-            if !isEditingSpacing { service.setItemSpacing(Int(clamped)) }
-        })
-    }
-
-    private var displayedSpacingText: String {
-        if isEditingSpacing { return String(format: s.spacingValueFormat, Int(spacingDraft.rounded())) }
-        return service.currentItemSpacing.map { String(format: s.spacingValueFormat, $0) } ?? s.defaultSpacingLabel
+    private func syncToggle(_ storage: Binding<Bool>) -> Binding<Bool> {
+        Binding(get: { storage.wrappedValue }, set: { storage.wrappedValue = $0; service.syncWithPreferences() })
     }
 
     var body: some View {
@@ -60,7 +46,11 @@ struct MenuBarManagerSettingsView: View {
                 }.padding(.bottom, 2)
 
                 warningBanners
-                masterCard
+                SettingsCard {
+                    SettingsRow(symbol: AppFeature.menuBarManager.symbolName, title: s.enableTitle, caption: s.enableCaption) {
+                        Toggle(s.enableTitle, isOn: syncToggle($enabled)).labelsHidden()
+                    }
+                }
                 howToUseBanner
                 controlsCard
                 behaviorCard
@@ -72,8 +62,7 @@ struct MenuBarManagerSettingsView: View {
         .toggleStyle(.switch)
         .onAppear { service.refreshEnvironmentStatus(); syncSpacingDraft() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            service.refreshEnvironmentStatus()
-            if !isEditingSpacing { syncSpacingDraft() }
+            service.refreshEnvironmentStatus(); if !isEditingSpacing { syncSpacingDraft() }
         }
         .onChange(of: service.currentItemSpacing) { _, _ in if !isEditingSpacing { syncSpacingDraft() } }
     }
@@ -81,30 +70,22 @@ struct MenuBarManagerSettingsView: View {
     @ViewBuilder
     private var warningBanners: some View {
         if #available(macOS 27, *), enabled {
-            if !permissions.accessibility {
-                PermissionRow(kind: .accessibility)
-            } else if service.visibilityUnavailable {
-                warningBanner(symbol: "exclamationmark.triangle.fill", tint: .orange, message: s.unavailable)
-            }
+            if !permissions.accessibility { PermissionRow(kind: .accessibility) }
+            else if service.visibilityUnavailable { warningBanner("exclamationmark.triangle.fill", .orange, s.unavailable) }
         }
-        if service.allowanceState == .disallowed {
-            warningBanner(symbol: "exclamationmark.octagon.fill", tint: .red, message: s.allowanceWarning)
-        }
+        if service.allowanceState == .disallowed { warningBanner("exclamationmark.octagon.fill", .red, s.allowanceWarning) }
         if let conflict = service.conflictingManagerName {
-            warningBanner(symbol: "exclamationmark.triangle.fill", tint: .orange,
-                          message: String(format: s.conflictWarningFormat, conflict))
+            warningBanner("exclamationmark.triangle.fill", .orange, String(format: s.conflictWarningFormat, conflict))
         }
         if service.isActive && !service.controlOrderValid {
-            warningBanner(symbol: "exclamationmark.triangle.fill", tint: .orange,
-                          message: s.controlOrderWarning, actionTitle: s.resetControlPositionsButton) {
-                service.resetControlPositions()
-            }
+            warningBanner("exclamationmark.triangle.fill", .orange, s.controlOrderWarning,
+                          actionTitle: s.resetControlPositionsButton) { service.resetControlPositions() }
         }
     }
 
-    private func warningBanner(symbol: String, tint: Color, message: String,
+    private func warningBanner(_ symbol: String, _ tint: Color, _ message: String,
                                actionTitle: String? = nil, action: (() -> Void)? = nil) -> some View {
-        HStack(alignment: .center, spacing: 10) {
+        HStack(spacing: 10) {
             Image(systemName: symbol).foregroundStyle(tint)
             Text(message).font(.caption).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 8)
@@ -115,29 +96,16 @@ struct MenuBarManagerSettingsView: View {
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(tint.opacity(0.28), lineWidth: 0.75))
     }
 
-    private var masterCard: some View {
-        SettingsCard {
-            SettingsRow(symbol: AppFeature.menuBarManager.symbolName, title: s.enableTitle, caption: s.enableCaption) {
-                Toggle(s.enableTitle, isOn: $enabled).labelsHidden()
-                    .onChange(of: enabled) { _, _ in service.syncWithPreferences() }
-            }
-        }
-    }
-
     private var howToUseBanner: some View {
-        HStack(alignment: .center, spacing: 10) {
+        HStack(spacing: 10) {
             Image(systemName: selectedStyle.symbolName(expanded: false))
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Color.accentColor)
+                .font(.system(size: 13, weight: .semibold)).foregroundStyle(Color.accentColor)
                 .frame(width: 24, height: 24)
                 .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.accentColor.opacity(0.14)))
             VStack(alignment: .leading, spacing: 4) {
                 Text(s.howToUseHint)
                 if #available(macOS 27, *) { Text(s.agentHint) }
-            }
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
+            }.font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
         }
         .padding(12)
@@ -154,8 +122,7 @@ struct MenuBarManagerSettingsView: View {
                 }
             }
             SettingsRow(symbol: "eye.slash", title: s.alwaysHiddenTitle, caption: s.alwaysHiddenCaption) {
-                Toggle(s.alwaysHiddenTitle, isOn: $alwaysHiddenEnabled).labelsHidden()
-                    .onChange(of: alwaysHiddenEnabled) { _, _ in service.syncWithPreferences() }
+                Toggle(s.alwaysHiddenTitle, isOn: syncToggle($alwaysHiddenEnabled)).labelsHidden()
             }
             Divider()
             SettingsRow(symbol: "arrow.counterclockwise", title: s.resetControlPositionsButton, caption: s.resetControlPositionsCaption) {
@@ -165,21 +132,18 @@ struct MenuBarManagerSettingsView: View {
     }
 
     private var behaviorCard: some View {
-        let hoverBinding = clampedBinding($hoverDelay, clamp: MenuBarManagerSupport.clampHoverDelay)
-        let rehideBinding = clampedBinding($rehideDelay, clamp: MenuBarManagerSupport.clampRehideDelay)
-        return SettingsCard(title: s.behaviorCardTitle) {
+        SettingsCard(title: s.behaviorCardTitle) {
             SettingsRow(symbol: "cursorarrow.motionlines", title: s.showOnHoverTitle, caption: s.showOnHoverCaption) {
-                Toggle(s.showOnHoverTitle, isOn: $showOnHover).labelsHidden()
-                    .onChange(of: showOnHover) { _, _ in service.syncWithPreferences() }
+                Toggle(s.showOnHoverTitle, isOn: syncToggle($showOnHover)).labelsHidden()
             }
             if showOnHover {
                 SettingsRow(symbol: "timer", title: s.hoverDelayTitle) {
-                    delaySlider(binding: hoverBinding, range: MenuBarManagerSupport.minHoverDelay...MenuBarManagerSupport.maxHoverDelay, step: 0.05)
+                    delaySlider(clampedBinding($hoverDelay, clamp: MenuBarManagerSupport.clampHoverDelay),
+                                range: MenuBarManagerSupport.minHoverDelay...MenuBarManagerSupport.maxHoverDelay, step: 0.05)
                 }
             }
             SettingsRow(symbol: "scroll", title: s.showOnScrollTitle, caption: s.showOnScrollCaption) {
-                Toggle(s.showOnScrollTitle, isOn: $showOnScroll).labelsHidden()
-                    .onChange(of: showOnScroll) { _, _ in service.syncWithPreferences() }
+                Toggle(s.showOnScrollTitle, isOn: syncToggle($showOnScroll)).labelsHidden()
             }
             SettingsChoiceRow(symbol: "eye.trianglebadge.exclamationmark", title: s.rehideStrategyTitle,
                               selection: rawBinding($rehideStrategyRaw, fallback: MenuBarRehideStrategy.smart)) {
@@ -189,13 +153,14 @@ struct MenuBarManagerSettingsView: View {
             }
             if rehideStrategy == .timed {
                 SettingsRow(symbol: "clock", title: s.rehideDelayTitle) {
-                    delaySlider(binding: rehideBinding, range: MenuBarManagerSupport.minRehideDelay...MenuBarManagerSupport.maxRehideDelay, step: 1)
+                    delaySlider(clampedBinding($rehideDelay, clamp: MenuBarManagerSupport.clampRehideDelay),
+                                range: MenuBarManagerSupport.minRehideDelay...MenuBarManagerSupport.maxRehideDelay, step: 1)
                 }
             }
         }
     }
 
-    private func delaySlider(binding: Binding<Double>, range: ClosedRange<Double>, step: Double) -> some View {
+    private func delaySlider(_ binding: Binding<Double>, range: ClosedRange<Double>, step: Double) -> some View {
         HStack(spacing: 8) {
             Slider(value: binding, in: range, step: step).frame(width: 140)
             Text(String(format: s.secondsFormat, binding.wrappedValue))
@@ -204,23 +169,28 @@ struct MenuBarManagerSettingsView: View {
     }
 
     private var spacingCard: some View {
-        SettingsCard(title: s.spacingCardTitle) {
+        let displayed = isEditingSpacing
+            ? String(format: s.spacingValueFormat, Int(spacingDraft.rounded()))
+            : (service.currentItemSpacing.map { String(format: s.spacingValueFormat, $0) } ?? s.defaultSpacingLabel)
+        let sliderBinding = Binding<Double>(get: { spacingDraft }, set: { val in
+            let clamped = Double(MenuBarManagerSupport.clampItemSpacing(Int(val.rounded())))
+            spacingDraft = clamped
+            if !isEditingSpacing { service.setItemSpacing(Int(clamped)) }
+        })
+        return SettingsCard(title: s.spacingCardTitle) {
             VStack(alignment: .leading, spacing: 10) {
                 SettingsRow(symbol: "arrow.left.and.right", title: s.itemSpacingTitle, caption: s.itemSpacingCaption) {
-                    Text(displayedSpacingText)
-                        .font(.caption.weight(.medium).monospacedDigit()).foregroundStyle(.secondary)
-                        .padding(.horizontal, 8).padding(.vertical, 3)
-                        .background(Capsule().fill(Color.primary.opacity(0.07)))
+                    Text(displayed).font(.caption.weight(.medium).monospacedDigit()).foregroundStyle(.secondary)
+                        .padding(.horizontal, 8).padding(.vertical, 3).background(Capsule().fill(Color.primary.opacity(0.07)))
                 }
                 HStack(spacing: 10) {
-                    Slider(value: spacingSliderBinding,
+                    Slider(value: sliderBinding,
                            in: Double(MenuBarManagerSupport.minItemSpacing)...Double(MenuBarManagerSupport.maxItemSpacing),
                            step: 1, onEditingChanged: { editing in
                                isEditingSpacing = editing
                                if !editing { service.setItemSpacing(Int(spacingDraft.rounded())) }
                            })
-                    Button(s.resetSpacingButton) { service.resetItemSpacing() }
-                        .controlSize(.small).disabled(service.currentItemSpacing == nil)
+                    Button(s.resetSpacingButton) { service.resetItemSpacing() }.controlSize(.small).disabled(service.currentItemSpacing == nil)
                 }.padding(.leading, settingsRowTextInset)
             }
         }
@@ -228,25 +198,19 @@ struct MenuBarManagerSettingsView: View {
 
     private var shortcutsCard: some View {
         SettingsCard(title: s.shortcutsCardTitle) {
-            VStack(alignment: .leading, spacing: 8) {
-                SettingsRow(symbol: "eye.slash", title: s.shortcutToggleHidden) {
-                    Toggle(s.shortcutToggleHidden, isOn: $toggleHiddenShortcutEnabled).labelsHidden()
-                        .onChange(of: toggleHiddenShortcutEnabled) { _, _ in service.syncWithPreferences() }
-                }
-                ShortcutPreferenceRow(role: .menuBarToggleHidden, isEnabled: toggleHiddenShortcutEnabled) { service.syncWithPreferences() }
-                    .padding(.leading, settingsRowTextInset)
-            }
+            shortcutSection(symbol: "eye.slash", title: s.shortcutToggleHidden, isOn: $toggleHiddenShortcutEnabled,
+                            role: .menuBarToggleHidden, active: toggleHiddenShortcutEnabled, disabled: false)
             Divider()
-            VStack(alignment: .leading, spacing: 8) {
-                SettingsRow(symbol: "eye.slash.circle", title: s.shortcutToggleAlwaysHidden) {
-                    Toggle(s.shortcutToggleAlwaysHidden, isOn: $toggleAlwaysHiddenShortcutEnabled).labelsHidden()
-                        .disabled(!alwaysHiddenEnabled)
-                        .onChange(of: toggleAlwaysHiddenShortcutEnabled) { _, _ in service.syncWithPreferences() }
-                }
-                ShortcutPreferenceRow(role: .menuBarToggleAlwaysHidden, isEnabled: alwaysHiddenEnabled && toggleAlwaysHiddenShortcutEnabled) {
-                    service.syncWithPreferences()
-                }.padding(.leading, settingsRowTextInset)
-            }
+            shortcutSection(symbol: "eye.slash.circle", title: s.shortcutToggleAlwaysHidden, isOn: $toggleAlwaysHiddenShortcutEnabled,
+                            role: .menuBarToggleAlwaysHidden, active: alwaysHiddenEnabled && toggleAlwaysHiddenShortcutEnabled, disabled: !alwaysHiddenEnabled)
+        }
+    }
+
+    private func shortcutSection(symbol: String, title: String, isOn: Binding<Bool>, role: GlobalShortcutRole,
+                                 active: Bool, disabled: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            SettingsRow(symbol: symbol, title: title) { Toggle(title, isOn: syncToggle(isOn)).labelsHidden().disabled(disabled) }
+            ShortcutPreferenceRow(role: role, isEnabled: active) { service.syncWithPreferences() }.padding(.leading, settingsRowTextInset)
         }
     }
 
