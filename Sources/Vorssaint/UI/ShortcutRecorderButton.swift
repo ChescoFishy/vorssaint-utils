@@ -83,6 +83,15 @@ struct ShortcutRecorderButton: NSViewRepresentable {
         button.captureModifiersAction = captureModifiersAction
         button.invalidAction = invalidAction
         button.captureAction = captureAction
+        if !isEnabled, button.isRecording {
+            let notify = button.recordingChanged
+            button.recordingChanged = nil
+            button.stopRecording()
+            button.recordingChanged = notify
+            if let notify {
+                DispatchQueue.main.async { notify(false) }
+            }
+        }
         button.isEnabled = isEnabled
         button.refreshTitle()
     }
@@ -101,7 +110,7 @@ final class RecorderButton: NSButton {
     private var modifierRecording = ModifierShortcutRecording()
     var invalidAction: (() -> Void)?
     var captureAction: ((GlobalShortcut) -> Void)?
-    private var isRecording = false
+    private(set) var isRecording = false
     /// True once a Control, Option or Command combination went down while the
     /// field was listening and no key has arrived since. If the modifiers then
     /// come all the way back up with nothing in between, the key never reached

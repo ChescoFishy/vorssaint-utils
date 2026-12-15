@@ -64,11 +64,14 @@ final class MenuBarManagerService: ObservableObject {
     private var screenObserver: NSObjectProtocol?
     private var languageCancellable: AnyCancellable?
     private var globalEventMonitor: Any?
+    private var localEventMonitor: Any?
 
     private var refreshTask: Task<Void, Never>?
     private var delayedRefreshTask: Task<Void, Never>?
     private var triggerTask: Task<Void, Never>?
     private var moveTask: Task<Void, Never>?
+    private var popupRestoreTask: Task<Void, Never>?
+    private var activeMoveToken: UUID?
 
     private var hoverDwellTimer: Timer?
     private var smartLeaveRehideTimer: Timer?
@@ -76,8 +79,11 @@ final class MenuBarManagerService: ObservableObject {
     private var popupWatchTimer: Timer?
     private var popupWatchContext: PopupWatchContext?
 
+    private static let popupWatchMaxDuration: TimeInterval = 60.0
+
     private var lastScrollTriggerUptime: TimeInterval = 0
     private var cachedLeftMenuMaxX: CGFloat = 360
+    private var cachedLeftMenuScreenMinX: CGFloat? = nil
     private var lastLeftMenuMeasureUptime: TimeInterval = 0
     private var isMeasuringLeftMenu = false
     private var isWritingInternalDefaults = false
@@ -85,6 +91,8 @@ final class MenuBarManagerService: ObservableObject {
 
     private struct PopupWatchContext {
         let targetPID: pid_t
+        let baselineWindowIDs: Set<CGWindowID>
+        let menuBarHeight: CGFloat
         let startedAt: TimeInterval
         let restoreHiddenExpanded: Bool
         let restoreAlwaysHiddenExpanded: Bool
@@ -152,12 +160,16 @@ final class MenuBarManagerService: ObservableObject {
     // MARK: - Initialization
 
     private init() {
-        currentItemSpacing = Self.readSystemItemSpacing()
+        refreshEnvironmentStatus()
+        configureHotkeys()
+    }
+
+    /// Refreshes macOS 27 allowance state, running conflicting menu bar manager detection,
+    /// and system menu bar item spacing for Settings UI and runtime status checks.
+    func refreshEnvironmentStatus() {
         allowanceState = MenuBarAllowanceSupport.currentAllowance()
         conflictingManagerName = Self.detectRunningConflictingManager()
-
-        configureHotkeys()
-        installNotificationObservers()
+        currentItemSpacing = Self.readSystemItemSpacing()
     }
 
     private func configureHotkeys() {
@@ -183,71 +195,100 @@ final class MenuBarManagerService: ObservableObject {
         }
     }
 
-    private func installNotificationObservers() {
-        defaultsObserver = DefaultsChangeObserver.observe { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self, !self.isWritingInternalDefaults else { return }
-                self.scheduleSyncWithPreferences()
+    private func ensureNotificationObservers() {
+        if defaultsObserver == nil {
+            defaultsObserver = DefaultsChangeObserver.observe { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, !self.isWritingInternalDefaults else { return }
+                    self.scheduleSyncWithPreferences()
+                }
             }
         }
 
-        let workspaceCenter = NSWorkspace.shared.notificationCenter
-        workspaceObservers.append(
-            workspaceCenter.addObserver(
-                forName: NSWorkspace.didLaunchApplicationNotification,
+        if workspaceObservers.isEmpty {
+            let workspaceCenter = NSWorkspace.shared.notificationCenter
+            workspaceObservers.append(
+                workspaceCenter.addObserver(
+                    forName: NSWorkspace.didLaunchApplicationNotification,
+                    object: nil,
+                    queue: .main
+                ) { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        self?.handleRunningAppsChanged()
+                    }
+                }
+            )
+            workspaceObservers.append(
+                workspaceCenter.addObserver(
+                    forName: NSWorkspace.didTerminateApplicationNotification,
+                    object: nil,
+                    queue: .main
+                ) { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        self?.handleRunningAppsChanged()
+                    }
+                }
+            )
+            workspaceObservers.append(
+                workspaceCenter.addObserver(
+                    forName: NSWorkspace.didActivateApplicationNotification,
+                    object: nil,
+                    queue: .main
+                ) { [weak self] notification in
+                    let activatedApp = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                    let activatedPID = activatedApp?.processIdentifier
+                    Task { @MainActor [weak self] in
+                        self?.handleApplicationActivated(pid: activatedPID)
+                    }
+                }
+            )
+        }
+
+        if screenObserver == nil {
+            screenObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.didChangeScreenParametersNotification,
                 object: nil,
                 queue: .main
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    self?.handleRunningAppsChanged()
+                    guard let self, self.isActive else { return }
+                    if self.isSecondaryBarVisible {
+                        self.closeSecondaryBar()
+                    }
+                    self.scheduleDelayedRefresh(delaySeconds: 0.2, captureIcons: true)
                 }
-            }
-        )
-        workspaceObservers.append(
-            workspaceCenter.addObserver(
-                forName: NSWorkspace.didTerminateApplicationNotification,
-                object: nil,
-                queue: .main
-            ) { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    self?.handleRunningAppsChanged()
-                }
-            }
-        )
-        workspaceObservers.append(
-            workspaceCenter.addObserver(
-                forName: NSWorkspace.didActivateApplicationNotification,
-                object: nil,
-                queue: .main
-            ) { [weak self] notification in
-                let activatedApp = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-                let activatedPID = activatedApp?.processIdentifier
-                Task { @MainActor [weak self] in
-                    self?.handleApplicationActivated(pid: activatedPID)
-                }
-            }
-        )
-
-        screenObserver = NotificationCenter.default.addObserver(
-            forName: NSApplication.didChangeScreenParametersNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, self.isActive else { return }
-                if self.isSecondaryBarVisible {
-                    self.closeSecondaryBar()
-                }
-                self.scheduleDelayedRefresh(delaySeconds: 0.2, captureIcons: true)
             }
         }
 
-        languageCancellable = L10n.shared.$language
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
-                self?.updateToggleAppearance()
-                self?.applySeparatorAppearances()
+        if languageCancellable == nil {
+            languageCancellable = L10n.shared.$language
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] _ in
+                    guard let self, self.isActive else { return }
+                    self.updateToggleAppearance()
+                    self.applySeparatorAppearances()
+                }
+        }
+    }
+
+    private func removeNotificationObservers() {
+        if let defaultsObserver {
+            NotificationCenter.default.removeObserver(defaultsObserver)
+            self.defaultsObserver = nil
+        }
+        if !workspaceObservers.isEmpty {
+            let workspaceCenter = NSWorkspace.shared.notificationCenter
+            for observer in workspaceObservers {
+                workspaceCenter.removeObserver(observer)
             }
+            workspaceObservers.removeAll()
+        }
+        if let screenObserver {
+            NotificationCenter.default.removeObserver(screenObserver)
+            self.screenObserver = nil
+        }
+        languageCancellable?.cancel()
+        languageCancellable = nil
     }
 
     private func scheduleSyncWithPreferences() {
@@ -278,15 +319,21 @@ final class MenuBarManagerService: ObservableObject {
         guard !isWritingInternalDefaults else { return }
 
         let shouldBeActive = featureEnabledInPreferences
-        conflictingManagerName = Self.detectRunningConflictingManager()
-        allowanceState = MenuBarAllowanceSupport.currentAllowance()
-        currentItemSpacing = Self.readSystemItemSpacing()
+        refreshEnvironmentStatus()
 
         syncHotkeys(active: shouldBeActive)
 
         guard shouldBeActive else {
-            if isActive || toggleItem != nil || hiddenSeparatorItem != nil || alwaysHiddenSeparatorItem != nil {
-                tearDown()
+            if isActive
+                || toggleItem != nil
+                || hiddenSeparatorItem != nil
+                || alwaysHiddenSeparatorItem != nil
+                || defaultsObserver != nil
+                || !workspaceObservers.isEmpty
+                || screenObserver != nil
+                || languageCancellable != nil
+            {
+                tearDownOnMain()
             } else {
                 isActive = false
             }
@@ -296,6 +343,7 @@ final class MenuBarManagerService: ObservableObject {
         let wasActive = isActive
         isActive = true
 
+        ensureNotificationObservers()
         ensureControlStatusItems()
         updateToggleAppearance()
         applySeparatorLengths()
@@ -332,9 +380,15 @@ final class MenuBarManagerService: ObservableObject {
         triggerTask = nil
         moveTask?.cancel()
         moveTask = nil
+        popupRestoreTask?.cancel()
+        popupRestoreTask = nil
+        activeMoveToken = nil
         popupWatchContext = nil
+        cachedLeftMenuScreenMinX = nil
+        lastLeftMenuMeasureUptime = 0
 
         removeGlobalEventMonitor()
+        removeNotificationObservers()
         unregisterAllHotkeys()
 
         MenuBarSecondaryBarController.shared.hide()
@@ -526,7 +580,7 @@ final class MenuBarManagerService: ObservableObject {
     // MARK: - Discovery & Refresh
 
     func refreshItems(captureIcons: Bool = true) {
-        guard let screen = activeMenuBarScreen() else { return }
+        guard let screen = activeMenuBarScreen(preferControlScreen: true) else { return }
 
         refreshTask?.cancel()
         isRefreshing = true
@@ -534,10 +588,10 @@ final class MenuBarManagerService: ObservableObject {
         let screenContext = MenuBarItemDiscovery.ScreenContext(screen: screen)
         let excludedIDs = controlWindowIDs()
         let ownPID = ProcessInfo.processInfo.processIdentifier
-        let toggleFrame = controlFrameCG(for: toggleItem, primaryTop: screenContext.primaryTop)
-        let hiddenFrame = controlFrameCG(for: hiddenSeparatorItem, primaryTop: screenContext.primaryTop)
+        let toggleFrame = controlFrameCG(for: toggleItem, screenContext: screenContext)
+        let hiddenFrame = controlFrameCG(for: hiddenSeparatorItem, screenContext: screenContext)
         let alwaysHiddenFrame = alwaysHiddenEnabled
-            ? controlFrameCG(for: alwaysHiddenSeparatorItem, primaryTop: screenContext.primaryTop)
+            ? controlFrameCG(for: alwaysHiddenSeparatorItem, screenContext: screenContext)
             : nil
         let alwaysHiddenOn = alwaysHiddenEnabled
         let previousSections = Dictionary(
@@ -563,7 +617,8 @@ final class MenuBarManagerService: ObservableObject {
                 alwaysHiddenSeparatorFrame: alwaysHiddenFrame,
                 alwaysHiddenEnabled: alwaysHiddenOn,
                 toggleFrame: toggleFrame,
-                previousSections: previousSections
+                previousSections: previousSections,
+                screenMinX: screenContext.cgScreenFrame.minX
             )
 
             await MainActor.run { [weak self] in
@@ -571,6 +626,10 @@ final class MenuBarManagerService: ObservableObject {
                 self.layout = classified
                 self.conflictingManagerName = Self.detectRunningConflictingManager()
                 self.allowanceState = MenuBarAllowanceSupport.currentAllowance()
+                if self.isActive && !classified.controlOrderValid {
+                    self.applySeparatorLengths()
+                    self.applySeparatorAppearances()
+                }
                 if !captureIcons {
                     self.isRefreshing = false
                 }
@@ -610,29 +669,30 @@ final class MenuBarManagerService: ObservableObject {
     }
 
     private func scheduleDelayedRefresh(delaySeconds: TimeInterval, captureIcons: Bool) {
+        guard isActive else { return }
         delayedRefreshTask?.cancel()
         delayedRefreshTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(max(0.01, delaySeconds) * 1_000_000_000))
-            guard !Task.isCancelled else { return }
-            self?.refreshItems(captureIcons: captureIcons)
+            guard let self, !Task.isCancelled, self.isActive else { return }
+            self.refreshItems(captureIcons: captureIcons)
         }
     }
 
     /// Runs a quick synchronous/off-main discovery pass without icon capture, used inside
-    /// `moveItem` immediately after temporary inline expansion to obtain fresh on-screen bounds.
+    /// `moveItem` and `triggerItem` immediately after temporary inline expansion to obtain fresh on-screen bounds.
     private func discoverFreshLayoutNow() async -> (
         layout: MenuBarLayoutState,
         hiddenFrame: CGRect?,
         alwaysHiddenFrame: CGRect?
     )? {
-        guard let screen = activeMenuBarScreen() else { return nil }
+        guard let screen = activeMenuBarScreen(preferControlScreen: true) else { return nil }
         let screenContext = MenuBarItemDiscovery.ScreenContext(screen: screen)
         let excludedIDs = controlWindowIDs()
         let ownPID = ProcessInfo.processInfo.processIdentifier
-        let toggleFrame = controlFrameCG(for: toggleItem, primaryTop: screenContext.primaryTop)
-        let hiddenFrame = controlFrameCG(for: hiddenSeparatorItem, primaryTop: screenContext.primaryTop)
+        let toggleFrame = controlFrameCG(for: toggleItem, screenContext: screenContext)
+        let hiddenFrame = controlFrameCG(for: hiddenSeparatorItem, screenContext: screenContext)
         let alwaysHiddenFrame = alwaysHiddenEnabled
-            ? controlFrameCG(for: alwaysHiddenSeparatorItem, primaryTop: screenContext.primaryTop)
+            ? controlFrameCG(for: alwaysHiddenSeparatorItem, screenContext: screenContext)
             : nil
         let alwaysHiddenOn = alwaysHiddenEnabled
         let previousSections = Dictionary(
@@ -654,7 +714,8 @@ final class MenuBarManagerService: ObservableObject {
             alwaysHiddenSeparatorFrame: alwaysHiddenFrame,
             alwaysHiddenEnabled: alwaysHiddenOn,
             toggleFrame: toggleFrame,
-            previousSections: previousSections
+            previousSections: previousSections,
+            screenMinX: screenContext.cgScreenFrame.minX
         )
         return (classified, hiddenFrame, alwaysHiddenFrame)
     }
@@ -712,6 +773,8 @@ final class MenuBarManagerService: ObservableObject {
         let previousSection = item.section
         let neighbors = layout.neighbors(of: item.id)
 
+        let token = UUID()
+        activeMoveToken = token
         isMovingItem = true
         lastErrorMessage = nil
         statusMessage = String(format: strings.movingItemFormat, item.displayName)
@@ -726,14 +789,21 @@ final class MenuBarManagerService: ObservableObject {
         moveTask = Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
-                self.isHiddenSectionExpanded = wasHiddenExpanded
-                self.isAlwaysHiddenSectionExpanded = wasAlwaysHiddenExpanded
-                self.applySeparatorLengths()
-                self.applySeparatorAppearances()
-                self.updateToggleAppearance()
-                self.statusMessage = nil
-                self.isMovingItem = false
+                if self.activeMoveToken == token {
+                    self.activeMoveToken = nil
+                    self.statusMessage = nil
+                    self.isMovingItem = false
+                    if self.isActive {
+                        self.isHiddenSectionExpanded = wasHiddenExpanded
+                        self.isAlwaysHiddenSectionExpanded = wasAlwaysHiddenExpanded && self.alwaysHiddenEnabled
+                        self.applySeparatorLengths()
+                        self.applySeparatorAppearances()
+                        self.updateToggleAppearance()
+                    }
+                }
             }
+
+            guard !Task.isCancelled, self.isActive else { return }
 
             var expandedTemporarily = false
             if needsExpandHidden && !self.isHiddenSectionExpanded {
@@ -752,12 +822,15 @@ final class MenuBarManagerService: ObservableObject {
                 try? await Task.sleep(nanoseconds: 70_000_000)
             }
 
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, self.isActive else { return }
 
             guard let fresh = await self.discoverFreshLayoutNow() else {
+                guard !Task.isCancelled, self.isActive else { return }
                 self.lastErrorMessage = String(format: strings.moveFailedFormat, item.displayName)
                 return
             }
+
+            guard !Task.isCancelled, self.isActive else { return }
 
             guard let targetPoint = MenuBarManagerSupport.moveTargetPoint(
                 for: destination,
@@ -775,6 +848,8 @@ final class MenuBarManagerService: ObservableObject {
                 from: freshItem.frame,
                 to: targetPoint
             )
+
+            guard !Task.isCancelled, self.isActive else { return }
 
             switch outcome {
             case .moved:
@@ -845,20 +920,64 @@ final class MenuBarManagerService: ObservableObject {
 
         triggerTask?.cancel()
         triggerTask = Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, self.isActive else { return }
 
             // Direct click when the item is already visible on-screen.
             if item.section == .visible && item.isOnScreen {
-                let frame = MenuBarItemDiscovery.liveFrame(forWindowID: item.windowID) ?? item.frame
-                let clickPt = CGPoint(x: frame.midX, y: frame.midY)
+                var resolvedFrame: CGRect? = item.windowID != 0
+                    ? MenuBarItemDiscovery.liveFrame(forWindowID: item.windowID)
+                    : nil
+                if resolvedFrame == nil {
+                    if let fresh = await self.discoverFreshLayoutNow(),
+                       let refreshed = fresh.layout.item(withID: item.id),
+                       refreshed.isOnScreen,
+                       !refreshed.frame.isEmpty
+                    {
+                        resolvedFrame = refreshed.frame
+                    }
+                }
+                guard !Task.isCancelled, self.isActive, let clickFrame = resolvedFrame, !clickFrame.isEmpty else {
+                    return
+                }
+                let clickPt = CGPoint(x: clickFrame.midX, y: clickFrame.midY)
                 _ = await self.mover.clickPoint(clickPt, rightClick: rightClick)
                 return
             }
+
+            // Avoid racing with an active item move while temporarily expanding/moving.
+            guard !self.isMovingItem else { return }
 
             // Temporarily expand hidden / always-hidden inline to expose the item.
             let wasHiddenExpanded = self.isHiddenSectionExpanded
             let wasAlwaysHiddenExpanded = self.isAlwaysHiddenSectionExpanded
             let needsAlwaysHidden = item.section == .alwaysHidden && self.alwaysHiddenEnabled
+
+            var handedOffToWatcher = false
+            var tempMovedInfo: (itemID: String, windowID: CGWindowID, restoreDestination: MenuBarMoveDestination)? = nil
+            var tempMoveToken: UUID? = nil
+
+            defer {
+                if let token = tempMoveToken, self.activeMoveToken == token {
+                    self.activeMoveToken = nil
+                    self.isMovingItem = false
+                }
+                if !handedOffToWatcher {
+                    if let moved = tempMovedInfo {
+                        self.scheduleTempMoveRestore(
+                            itemID: moved.itemID,
+                            windowID: moved.windowID,
+                            restoreDestination: moved.restoreDestination,
+                            restoreHiddenExpanded: wasHiddenExpanded,
+                            restoreAlwaysHiddenExpanded: wasAlwaysHiddenExpanded
+                        )
+                    } else if self.isActive {
+                        self.restoreExpansionState(
+                            hidden: wasHiddenExpanded,
+                            alwaysHidden: wasAlwaysHiddenExpanded
+                        )
+                    }
+                }
+            }
 
             self.isHiddenSectionExpanded = true
             if needsAlwaysHidden {
@@ -869,27 +988,46 @@ final class MenuBarManagerService: ObservableObject {
             self.updateToggleAppearance()
 
             try? await Task.sleep(nanoseconds: 65_000_000)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, self.isActive else { return }
 
-            guard let screen = self.activeMenuBarScreen() else {
-                self.restoreExpansionState(hidden: wasHiddenExpanded, alwaysHidden: wasAlwaysHiddenExpanded)
+            guard let screen = self.activeMenuBarScreen(preferControlScreen: true) else {
                 return
             }
             let screenContext = MenuBarItemDiscovery.ScreenContext(screen: screen)
-            let liveFrame = MenuBarItemDiscovery.liveFrame(forWindowID: item.windowID) ?? item.frame
+
+            var resolvedItem = item
+            var resolvedFrame: CGRect? = item.windowID != 0
+                ? MenuBarItemDiscovery.liveFrame(forWindowID: item.windowID)
+                : nil
+            if resolvedFrame == nil {
+                if let fresh = await self.discoverFreshLayoutNow(),
+                   let refreshed = fresh.layout.item(withID: item.id),
+                   !refreshed.frame.isEmpty
+                {
+                    resolvedItem = refreshed
+                    resolvedFrame = refreshed.frame
+                }
+            }
+            guard !Task.isCancelled, self.isActive, let liveFrame = resolvedFrame, !liveFrame.isEmpty else {
+                return
+            }
 
             let isWithinScreen = liveFrame.minX >= screenContext.cgScreenFrame.minX
                 && liveFrame.maxX <= screenContext.cgScreenFrame.maxX
             let isObscuredByNotch = screenContext.notchRectCG?.intersects(liveFrame) == true
 
             if isWithinScreen && !isObscuredByNotch && liveFrame.width > 0 {
+                let baselineWindowIDs = MenuBarItemMover.onScreenWindowIDs(forPID: resolvedItem.ownerPID)
                 let clickPt = CGPoint(x: liveFrame.midX, y: liveFrame.midY)
                 _ = await self.mover.clickPoint(clickPt, rightClick: rightClick)
+                guard !Task.isCancelled, self.isActive else { return }
 
                 if !wasHiddenExpanded || (needsAlwaysHidden && !wasAlwaysHiddenExpanded) {
                     self.startPopupDismissalWatcher(
                         PopupWatchContext(
-                            targetPID: item.ownerPID,
+                            targetPID: resolvedItem.ownerPID,
+                            baselineWindowIDs: baselineWindowIDs,
+                            menuBarHeight: screenContext.menuBarHeight,
                             startedAt: ProcessInfo.processInfo.systemUptime,
                             restoreHiddenExpanded: wasHiddenExpanded,
                             restoreAlwaysHiddenExpanded: wasAlwaysHiddenExpanded,
@@ -898,6 +1036,7 @@ final class MenuBarManagerService: ObservableObject {
                             tempRestoreDestination: nil
                         )
                     )
+                    handedOffToWatcher = true
                 }
                 return
             }
@@ -905,53 +1044,87 @@ final class MenuBarManagerService: ObservableObject {
             // Fallback for notched displays where the item is still pushed off-screen or behind
             // the notch even after inline expansion: temporarily move it to the left edge of
             // `.visible`, click it, then restore it once its popup menu closes.
-            guard item.isMovable,
-                  let hiddenFrame = self.controlFrameCG(for: self.hiddenSeparatorItem, primaryTop: screenContext.primaryTop)
+            guard resolvedItem.isMovable,
+                  !self.isMovingItem,
+                  let hiddenFrame = self.controlFrameCG(for: self.hiddenSeparatorItem, screenContext: screenContext)
             else {
-                self.restoreExpansionState(hidden: wasHiddenExpanded, alwaysHidden: wasAlwaysHiddenExpanded)
                 return
             }
 
-            let neighbors = self.layout.neighbors(of: item.id)
+            let neighbors = self.layout.neighbors(of: resolvedItem.id)
             let restoreDestination: MenuBarMoveDestination
             if let right = neighbors.right {
                 restoreDestination = .leftOf(itemID: right.id)
             } else if let left = neighbors.left {
                 restoreDestination = .rightOf(itemID: left.id)
             } else {
-                restoreDestination = .intoSection(item.section, atStart: false)
+                restoreDestination = .intoSection(resolvedItem.section, atStart: false)
             }
+
+            let moveToken = UUID()
+            self.activeMoveToken = moveToken
+            self.isMovingItem = true
+            tempMoveToken = moveToken
 
             let tempTarget = CGPoint(x: hiddenFrame.maxX + 4, y: hiddenFrame.midY)
             let moveOutcome = await self.mover.moveItem(
-                windowID: item.windowID,
+                windowID: resolvedItem.windowID,
                 from: liveFrame,
                 to: tempTarget
             )
 
             guard moveOutcome == .moved else {
-                self.restoreExpansionState(hidden: wasHiddenExpanded, alwaysHidden: wasAlwaysHiddenExpanded)
                 return
             }
 
-            try? await Task.sleep(nanoseconds: 45_000_000)
-            guard !Task.isCancelled else { return }
+            tempMovedInfo = (resolvedItem.id, resolvedItem.windowID, restoreDestination)
 
-            let clickFrame = MenuBarItemDiscovery.liveFrame(forWindowID: item.windowID)
-                ?? CGRect(x: tempTarget.x - 10, y: tempTarget.y - 10, width: 20, height: 20)
+            try? await Task.sleep(nanoseconds: 45_000_000)
+            guard !Task.isCancelled, self.isActive else { return }
+
+            var resolvedClickFrame: CGRect? = resolvedItem.windowID != 0
+                ? MenuBarItemDiscovery.liveFrame(forWindowID: resolvedItem.windowID)
+                : nil
+            if resolvedClickFrame == nil {
+                if let freshAfterMove = await self.discoverFreshLayoutNow(),
+                   let refreshedAfterMove = freshAfterMove.layout.item(withID: resolvedItem.id),
+                   refreshedAfterMove.isOnScreen,
+                   !refreshedAfterMove.frame.isEmpty
+                {
+                    resolvedItem = refreshedAfterMove
+                    resolvedClickFrame = refreshedAfterMove.frame
+                }
+            }
+
+            guard !Task.isCancelled,
+                  self.isActive,
+                  let clickFrame = resolvedClickFrame,
+                  !clickFrame.isEmpty,
+                  clickFrame.minX >= screenContext.cgScreenFrame.minX,
+                  clickFrame.maxX <= screenContext.cgScreenFrame.maxX,
+                  screenContext.notchRectCG?.intersects(clickFrame) != true
+            else {
+                return
+            }
+
+            let baselineWindowIDs = MenuBarItemMover.onScreenWindowIDs(forPID: resolvedItem.ownerPID)
             _ = await self.mover.clickPoint(CGPoint(x: clickFrame.midX, y: clickFrame.midY), rightClick: rightClick)
+            guard !Task.isCancelled, self.isActive else { return }
 
             self.startPopupDismissalWatcher(
                 PopupWatchContext(
-                    targetPID: item.ownerPID,
+                    targetPID: resolvedItem.ownerPID,
+                    baselineWindowIDs: baselineWindowIDs,
+                    menuBarHeight: screenContext.menuBarHeight,
                     startedAt: ProcessInfo.processInfo.systemUptime,
                     restoreHiddenExpanded: wasHiddenExpanded,
                     restoreAlwaysHiddenExpanded: wasAlwaysHiddenExpanded,
-                    tempMovedItemID: item.id,
-                    tempMovedWindowID: item.windowID,
+                    tempMovedItemID: resolvedItem.id,
+                    tempMovedWindowID: resolvedItem.windowID,
                     tempRestoreDestination: restoreDestination
                 )
             )
+            handedOffToWatcher = true
         }
     }
 
@@ -974,11 +1147,20 @@ final class MenuBarManagerService: ObservableObject {
             cancelPopupWatcher()
             return
         }
-        // Grace delay so the target status item has time to open its menu or popover.
         let elapsed = ProcessInfo.processInfo.systemUptime - context.startedAt
+        // Hard timeout so a lingering helper window can never keep sections expanded forever.
+        if elapsed >= Self.popupWatchMaxDuration {
+            finishPopupWatcher(context)
+            return
+        }
+        // Grace delay so the target status item has time to open its menu or popover.
         guard elapsed >= 0.4 else { return }
 
-        if MenuBarItemMover.hasOpenPopupMenu(forPID: context.targetPID) {
+        if MenuBarItemMover.hasOpenMenuOrPopover(
+            forPID: context.targetPID,
+            baselineWindowIDs: context.baselineWindowIDs,
+            menuBarHeight: context.menuBarHeight
+        ) {
             return
         }
 
@@ -992,33 +1174,13 @@ final class MenuBarManagerService: ObservableObject {
         if let restoreDestination = context.tempRestoreDestination,
            let itemID = context.tempMovedItemID
         {
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                if let fresh = await self.discoverFreshLayoutNow(),
-                   let targetPoint = MenuBarManagerSupport.moveTargetPoint(
-                       for: restoreDestination,
-                       layout: fresh.layout,
-                       hiddenSeparatorFrame: fresh.hiddenFrame,
-                       alwaysHiddenSeparatorFrame: fresh.alwaysHiddenFrame
-                   )
-                {
-                    let startFrame = MenuBarItemDiscovery.liveFrame(forWindowID: context.tempMovedWindowID)
-                        ?? fresh.layout.item(withID: itemID)?.frame
-                        ?? .zero
-                    if !startFrame.isEmpty {
-                        _ = await self.mover.moveItem(
-                            windowID: context.tempMovedWindowID,
-                            from: startFrame,
-                            to: targetPoint
-                        )
-                    }
-                }
-                self.restoreExpansionState(
-                    hidden: context.restoreHiddenExpanded,
-                    alwaysHidden: context.restoreAlwaysHiddenExpanded
-                )
-                self.scheduleDelayedRefresh(delaySeconds: 0.1, captureIcons: false)
-            }
+            scheduleTempMoveRestore(
+                itemID: itemID,
+                windowID: context.tempMovedWindowID,
+                restoreDestination: restoreDestination,
+                restoreHiddenExpanded: context.restoreHiddenExpanded,
+                restoreAlwaysHiddenExpanded: context.restoreAlwaysHiddenExpanded
+            )
         } else {
             restoreExpansionState(
                 hidden: context.restoreHiddenExpanded,
@@ -1027,7 +1189,69 @@ final class MenuBarManagerService: ObservableObject {
         }
     }
 
+    private func scheduleTempMoveRestore(
+        itemID: String,
+        windowID: CGWindowID,
+        restoreDestination: MenuBarMoveDestination,
+        restoreHiddenExpanded: Bool,
+        restoreAlwaysHiddenExpanded: Bool
+    ) {
+        guard isActive else { return }
+        popupRestoreTask?.cancel()
+        popupRestoreTask = Task { @MainActor [weak self] in
+            guard let self, self.isActive, !Task.isCancelled else { return }
+
+            let token = UUID()
+            let acquiredMoveLock = !self.isMovingItem
+            if acquiredMoveLock {
+                self.activeMoveToken = token
+                self.isMovingItem = true
+            }
+            defer {
+                if acquiredMoveLock && self.activeMoveToken == token {
+                    self.activeMoveToken = nil
+                    self.isMovingItem = false
+                }
+            }
+
+            if acquiredMoveLock,
+               let fresh = await self.discoverFreshLayoutNow(),
+               !Task.isCancelled,
+               self.isActive,
+               let targetPoint = MenuBarManagerSupport.moveTargetPoint(
+                   for: restoreDestination,
+                   layout: fresh.layout,
+                   hiddenSeparatorFrame: fresh.hiddenFrame,
+                   alwaysHiddenSeparatorFrame: fresh.alwaysHiddenFrame
+               )
+            {
+                let refreshedItem = fresh.layout.item(withID: itemID)
+                let effectiveWindowID = windowID != 0 ? windowID : (refreshedItem?.windowID ?? 0)
+                let startFrame = (effectiveWindowID != 0
+                    ? MenuBarItemDiscovery.liveFrame(forWindowID: effectiveWindowID)
+                    : nil)
+                    ?? refreshedItem?.frame
+                    ?? .zero
+                if !startFrame.isEmpty {
+                    _ = await self.mover.moveItem(
+                        windowID: effectiveWindowID,
+                        from: startFrame,
+                        to: targetPoint
+                    )
+                }
+            }
+
+            guard !Task.isCancelled, self.isActive else { return }
+            self.restoreExpansionState(
+                hidden: restoreHiddenExpanded,
+                alwaysHidden: restoreAlwaysHiddenExpanded
+            )
+            self.scheduleDelayedRefresh(delaySeconds: 0.1, captureIcons: false)
+        }
+    }
+
     private func restoreExpansionState(hidden: Bool, alwaysHidden: Bool) {
+        guard isActive else { return }
         isHiddenSectionExpanded = hidden
         isAlwaysHiddenSectionExpanded = alwaysHidden && alwaysHiddenEnabled
         applySeparatorLengths()
@@ -1041,6 +1265,8 @@ final class MenuBarManagerService: ObservableObject {
         popupWatchTimer?.invalidate()
         popupWatchTimer = nil
         popupWatchContext = nil
+        popupRestoreTask?.cancel()
+        popupRestoreTask = nil
     }
 
     // MARK: - Windows & Panels
@@ -1090,6 +1316,7 @@ final class MenuBarManagerService: ObservableObject {
             self.updateToggleAppearance()
             self.applySeparatorLengths()
             self.applySeparatorAppearances()
+            self.updateGlobalEventMonitor()
             self.scheduleDelayedRefresh(delaySeconds: 0.2, captureIcons: true)
         }
     }
@@ -1198,10 +1425,7 @@ final class MenuBarManagerService: ObservableObject {
         }
 
         if hiddenSeparatorItem == nil {
-            let initialLength = isHiddenSectionExpanded
-                ? MenuBarManagerSupport.expandedSeparatorLength
-                : MenuBarManagerSupport.collapsedSeparatorLength
-            let item = NSStatusBar.system.statusItem(withLength: initialLength)
+            let item = NSStatusBar.system.statusItem(withLength: MenuBarManagerSupport.expandedSeparatorLength)
             item.autosaveName = MenuBarControlRole.hiddenSeparator.autosaveName
             item.behavior = []
             item.isVisible = true
@@ -1215,10 +1439,7 @@ final class MenuBarManagerService: ObservableObject {
 
         if alwaysHiddenEnabled {
             if alwaysHiddenSeparatorItem == nil {
-                let initialLength = isAlwaysHiddenSectionExpanded
-                    ? MenuBarManagerSupport.expandedSeparatorLength
-                    : MenuBarManagerSupport.collapsedSeparatorLength
-                let item = NSStatusBar.system.statusItem(withLength: initialLength)
+                let item = NSStatusBar.system.statusItem(withLength: MenuBarManagerSupport.expandedSeparatorLength)
                 item.autosaveName = MenuBarControlRole.alwaysHiddenSeparator.autosaveName
                 item.behavior = []
                 item.isVisible = true
@@ -1280,18 +1501,38 @@ final class MenuBarManagerService: ObservableObject {
     }
 
     private func applySeparatorLengths() {
+        let canSafelyCollapse: Bool
+        if let screen = activeMenuBarScreen(preferControlScreen: true) {
+            let screenContext = MenuBarItemDiscovery.ScreenContext(screen: screen)
+            let toggleFrame = controlFrameCG(for: toggleItem, screenContext: screenContext)
+            let hiddenFrame = controlFrameCG(for: hiddenSeparatorItem, screenContext: screenContext)
+            let alwaysHiddenFrame = alwaysHiddenEnabled
+                ? controlFrameCG(for: alwaysHiddenSeparatorItem, screenContext: screenContext)
+                : nil
+            canSafelyCollapse = MenuBarManagerSupport.validateControlOrder(
+                toggleFrame: toggleFrame,
+                hiddenFrame: hiddenFrame,
+                alwaysHiddenFrame: alwaysHiddenFrame,
+                alwaysHiddenEnabled: alwaysHiddenEnabled
+            )
+        } else {
+            canSafelyCollapse = true
+        }
+
         if let hiddenSeparatorItem {
-            let target = isHiddenSectionExpanded
-                ? MenuBarManagerSupport.expandedSeparatorLength
-                : MenuBarManagerSupport.collapsedSeparatorLength
+            let shouldCollapse = !isHiddenSectionExpanded && canSafelyCollapse
+            let target = shouldCollapse
+                ? MenuBarManagerSupport.collapsedSeparatorLength
+                : MenuBarManagerSupport.expandedSeparatorLength
             if hiddenSeparatorItem.length != target {
                 hiddenSeparatorItem.length = target
             }
         }
         if let alwaysHiddenSeparatorItem {
-            let target = isAlwaysHiddenSectionExpanded
-                ? MenuBarManagerSupport.expandedSeparatorLength
-                : MenuBarManagerSupport.collapsedSeparatorLength
+            let shouldCollapse = !isAlwaysHiddenSectionExpanded && canSafelyCollapse
+            let target = shouldCollapse
+                ? MenuBarManagerSupport.collapsedSeparatorLength
+                : MenuBarManagerSupport.expandedSeparatorLength
             if alwaysHiddenSeparatorItem.length != target {
                 alwaysHiddenSeparatorItem.length = target
             }
@@ -1300,15 +1541,19 @@ final class MenuBarManagerService: ObservableObject {
 
     private func applySeparatorAppearances() {
         let strings = FeatureStrings.menuBarManager(L10n.shared.language)
+        let hiddenEffectivelyExpanded = isHiddenSectionExpanded
+            || (hiddenSeparatorItem?.length ?? MenuBarManagerSupport.expandedSeparatorLength) < 2_000
+        let alwaysHiddenEffectivelyExpanded = isAlwaysHiddenSectionExpanded
+            || (alwaysHiddenSeparatorItem?.length ?? MenuBarManagerSupport.expandedSeparatorLength) < 2_000
         configureSeparatorButton(
             hiddenSeparatorItem?.button,
-            expanded: isHiddenSectionExpanded,
+            expanded: hiddenEffectivelyExpanded,
             symbolName: "circle.fill",
             accessibilityLabel: strings.sectionHidden
         )
         configureSeparatorButton(
             alwaysHiddenSeparatorItem?.button,
-            expanded: isAlwaysHiddenSectionExpanded,
+            expanded: alwaysHiddenEffectivelyExpanded,
             symbolName: "ellipsis",
             accessibilityLabel: strings.sectionAlwaysHidden
         )
@@ -1321,6 +1566,8 @@ final class MenuBarManagerService: ObservableObject {
         accessibilityLabel: String
     ) {
         guard let button else { return }
+        // Collapsed 10,000pt separator windows must never intercept clicks, scrolls, or Cmd+Drags.
+        button.window?.ignoresMouseEvents = !expanded
         if expanded {
             let config = NSImage.SymbolConfiguration(pointSize: 6.5, weight: .regular)
             let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: accessibilityLabel)?
@@ -1506,19 +1753,35 @@ final class MenuBarManagerService: ObservableObject {
             return
         }
 
-        guard globalEventMonitor == nil else { return }
-
         let mask: NSEvent.EventTypeMask = [.mouseMoved, .scrollWheel, .leftMouseDown, .rightMouseDown]
-        globalEventMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] event in
-            // Always ignore synthetic events generated by MenuBarItemMover.
-            if event.cgEvent?.getIntegerValueField(.eventSourceUserData) == MenuBarManagerSupport.syntheticEventTag {
-                return
+
+        if globalEventMonitor == nil {
+            globalEventMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] event in
+                // Always ignore synthetic events generated by MenuBarItemMover.
+                if event.cgEvent?.getIntegerValueField(.eventSourceUserData) == MenuBarManagerSupport.syntheticEventTag {
+                    return
+                }
+                let eventType = event.type
+                let deltaX = event.scrollingDeltaX
+                let deltaY = event.scrollingDeltaY
+                Task { @MainActor [weak self] in
+                    self?.handleGlobalEvent(type: eventType, scrollingDeltaX: deltaX, scrollingDeltaY: deltaY)
+                }
             }
-            let eventType = event.type
-            let deltaX = event.scrollingDeltaX
-            let deltaY = event.scrollingDeltaY
-            Task { @MainActor [weak self] in
-                self?.handleGlobalEvent(type: eventType, scrollingDeltaX: deltaX, scrollingDeltaY: deltaY)
+        }
+
+        if localEventMonitor == nil {
+            localEventMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
+                if event.cgEvent?.getIntegerValueField(.eventSourceUserData) == MenuBarManagerSupport.syntheticEventTag {
+                    return event
+                }
+                let eventType = event.type
+                let deltaX = event.scrollingDeltaX
+                let deltaY = event.scrollingDeltaY
+                Task { @MainActor [weak self] in
+                    self?.handleGlobalEvent(type: eventType, scrollingDeltaX: deltaX, scrollingDeltaY: deltaY)
+                }
+                return event
             }
         }
     }
@@ -1527,6 +1790,10 @@ final class MenuBarManagerService: ObservableObject {
         if let globalEventMonitor {
             NSEvent.removeMonitor(globalEventMonitor)
             self.globalEventMonitor = nil
+        }
+        if let localEventMonitor {
+            NSEvent.removeMonitor(localEventMonitor)
+            self.localEventMonitor = nil
         }
     }
 
@@ -1586,7 +1853,7 @@ final class MenuBarManagerService: ObservableObject {
             if inMenuBar {
                 refreshLeftMenuMaxXIfStale(screenContext: screenContext)
                 var occupiedFrames = layout.visible.map(\.frame)
-                if let toggleFrame = controlFrameCG(for: toggleItem, primaryTop: screenContext.primaryTop) {
+                if let toggleFrame = controlFrameCG(for: toggleItem, screenContext: screenContext) {
                     occupiedFrames.append(toggleFrame)
                 }
 
@@ -1682,21 +1949,27 @@ final class MenuBarManagerService: ObservableObject {
 
         if let context = popupWatchContext {
             let elapsed = ProcessInfo.processInfo.systemUptime - context.startedAt
-            if elapsed >= 0.35 && !MenuBarItemMover.hasOpenPopupMenu(forPID: context.targetPID) {
+            if elapsed >= 0.35
+                && !MenuBarItemMover.hasOpenMenuOrPopover(
+                    forPID: context.targetPID,
+                    baselineWindowIDs: context.baselineWindowIDs,
+                    menuBarHeight: context.menuBarHeight
+                )
+            {
                 finishPopupWatcher(context)
             }
             return
         }
 
         guard isAnySectionVisible, rehideStrategy == .smart else { return }
-        guard !MenuBarItemMover.hasAnyOpenPopupMenu() else { return }
+        guard !hasAnyOpenMenuBarPopup() else { return }
         hideAllSections()
     }
 
     private func handleSmartLeaveTimerFired() {
         smartLeaveRehideTimer = nil
-        guard isAnySectionVisible, rehideStrategy == .smart, popupWatchContext == nil else { return }
-        guard !MenuBarItemMover.hasAnyOpenPopupMenu() else { return }
+        guard isActive, isAnySectionVisible, rehideStrategy == .smart, popupWatchContext == nil else { return }
+        guard !hasAnyOpenMenuBarPopup() else { return }
 
         if let screen = activeMenuBarScreen() {
             let mouseAppKit = NSEvent.mouseLocation
@@ -1717,7 +1990,7 @@ final class MenuBarManagerService: ObservableObject {
     }
 
     private func syncAutoRehideTimers() {
-        guard isAnySectionVisible else {
+        guard isActive, isAnySectionVisible else {
             cancelAutoRehideTimers()
             return
         }
@@ -1734,13 +2007,14 @@ final class MenuBarManagerService: ObservableObject {
 
     private func restartTimedRehideTimer() {
         timedRehideTimer?.invalidate()
+        guard isActive else { return }
         let delay = rehideDelaySeconds
         let timer = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.timedRehideTimer = nil
-                guard self.isAnySectionVisible, self.rehideStrategy == .timed else { return }
-                if MenuBarItemMover.hasAnyOpenPopupMenu() {
+                guard self.isActive, self.isAnySectionVisible, self.rehideStrategy == .timed else { return }
+                if self.hasAnyOpenMenuBarPopup() {
                     self.restartTimedRehideTimer()
                     return
                 }
@@ -1770,18 +2044,27 @@ final class MenuBarManagerService: ObservableObject {
     }
 
     private func refreshLeftMenuMaxXIfStale(screenContext: MenuBarItemDiscovery.ScreenContext) {
+        let minX = screenContext.cgScreenFrame.minX
+        let maxX = screenContext.cgScreenFrame.maxX
+        if cachedLeftMenuScreenMinX != minX {
+            cachedLeftMenuScreenMinX = minX
+            cachedLeftMenuMaxX = minX + 360
+            lastLeftMenuMeasureUptime = 0
+        }
+
         let now = ProcessInfo.processInfo.systemUptime
         guard !isMeasuringLeftMenu, now - lastLeftMenuMeasureUptime >= 0.5 else { return }
         isMeasuringLeftMenu = true
         lastLeftMenuMeasureUptime = now
 
-        let minX = screenContext.screenFrame.minX
-        let maxX = screenContext.screenFrame.maxX
         Task.detached(priority: .utility) { [weak self] in
             let measured = MenuBarItemDiscovery.activeAppLeftMenuMaxX(screenMinX: minX, screenMaxX: maxX)
             await MainActor.run { [weak self] in
-                self?.cachedLeftMenuMaxX = measured
-                self?.isMeasuringLeftMenu = false
+                guard let self else { return }
+                if self.cachedLeftMenuScreenMinX == minX {
+                    self.cachedLeftMenuMaxX = measured
+                }
+                self.isMeasuringLeftMenu = false
             }
         }
     }
@@ -1802,19 +2085,43 @@ final class MenuBarManagerService: ObservableObject {
             return
         }
 
-        guard isAnySectionVisible, rehideStrategy == .smart, popupWatchContext == nil else { return }
+        guard isActive, isAnySectionVisible, rehideStrategy == .smart, popupWatchContext == nil else { return }
         if let pid, pid == ownPID {
             // Do not collapse when Vorssaint itself activates (e.g. clicking the secondary bar or organizer).
             return
         }
-        guard !MenuBarItemMover.hasAnyOpenPopupMenu() else { return }
+        guard !hasAnyOpenMenuBarPopup() else { return }
         hideAllSections()
     }
 
     // MARK: - Geometry & Status Item Helpers
 
-    private func activeMenuBarScreen() -> NSScreen? {
-        NSScreen.withMouse ?? NSScreen.main ?? NSScreen.withMenuBar ?? NSScreen.screens.first
+    private func hasAnyOpenMenuBarPopup() -> Bool {
+        if let screen = activeMenuBarScreen() {
+            let context = MenuBarItemDiscovery.ScreenContext(screen: screen)
+            return MenuBarItemMover.hasAnyOpenPopupMenu(
+                menuBarHeight: context.menuBarHeight,
+                menuBarTopCG: context.cgScreenFrame.minY
+            )
+        }
+        return MenuBarItemMover.hasAnyOpenPopupMenu()
+    }
+
+    private func activeMenuBarScreen(preferControlScreen: Bool = false) -> NSScreen? {
+        if !NSScreen.screensHaveSeparateSpaces {
+            return NSScreen.withMenuBar ?? NSScreen.screens.first
+        }
+        if preferControlScreen,
+           let controlScreen = toggleItem?.button?.window?.screen
+               ?? hiddenSeparatorItem?.button?.window?.screen
+        {
+            return controlScreen
+        }
+        return NSScreen.withMouse
+            ?? toggleItem?.button?.window?.screen
+            ?? NSScreen.main
+            ?? NSScreen.withMenuBar
+            ?? NSScreen.screens.first
     }
 
     private func controlWindowIDs() -> Set<CGWindowID> {
@@ -1827,28 +2134,80 @@ final class MenuBarManagerService: ObservableObject {
         return ids
     }
 
-    private func controlFrameCG(for item: NSStatusItem?, primaryTop: CGFloat) -> CGRect? {
+    private func controlFrameCG(
+        for item: NSStatusItem?,
+        screenContext: MenuBarItemDiscovery.ScreenContext
+    ) -> CGRect? {
         guard let window = item?.button?.window else { return nil }
+        let cgFrame: CGRect
         if window.windowNumber > 0,
            let live = MenuBarItemDiscovery.liveFrame(forWindowID: CGWindowID(window.windowNumber))
         {
-            return live
+            cgFrame = live
+        } else {
+            let appKitFrame = window.frame
+            guard appKitFrame.width > 0, appKitFrame.height > 0 else { return nil }
+            cgFrame = CGRect(
+                x: appKitFrame.minX,
+                y: screenContext.primaryTop - appKitFrame.maxY,
+                width: appKitFrame.width,
+                height: appKitFrame.height
+            )
         }
-        let appKitFrame = window.frame
-        guard appKitFrame.width > 0, appKitFrame.height > 0 else { return nil }
-        return CGRect(
-            x: appKitFrame.minX,
-            y: primaryTop - appKitFrame.maxY,
-            width: appKitFrame.width,
-            height: appKitFrame.height
-        )
+
+        let cgScreenFrame = screenContext.cgScreenFrame
+        let cgScreenTop = cgScreenFrame.minY
+        let menuBarHeight = screenContext.menuBarHeight
+
+        // Verify the control lies vertically within this display's menu bar band.
+        guard cgFrame.minY >= cgScreenTop - 6,
+              cgFrame.minY <= cgScreenTop + menuBarHeight + 6
+        else {
+            return nil
+        }
+
+        let isCollapsed = cgFrame.width >= 2_000
+        if !isCollapsed {
+            let onThisScreenHorizontally =
+                cgFrame.midX >= cgScreenFrame.minX - 4 && cgFrame.midX <= cgScreenFrame.maxX + 4
+            if !onThisScreenHorizontally {
+                // Allow an always-hidden separator pushed off-left by a collapsed hidden separator,
+                // as long as it does not lie on another display.
+                let pushedOffLeft = cgFrame.maxX < cgScreenFrame.minX + 2
+                guard pushedOffLeft else { return nil }
+                let belongsToAnotherScreen = screenContext.otherScreenCGFrames.contains { other in
+                    cgFrame.midX >= other.minX - 2
+                        && cgFrame.midX <= other.maxX + 2
+                        && cgFrame.minY >= other.minY - 6
+                        && cgFrame.minY <= other.minY + menuBarHeight + 6
+                }
+                if belongsToAnotherScreen {
+                    return nil
+                }
+            }
+        } else {
+            let rightEdgeOnAnotherScreen = screenContext.otherScreenCGFrames.contains { other in
+                cgFrame.maxX >= other.minX + 2
+                    && cgFrame.maxX <= other.maxX + 4
+                    && cgFrame.minY >= other.minY - 6
+                    && cgFrame.minY <= other.minY + menuBarHeight + 6
+            }
+            if rightEdgeOnAnotherScreen {
+                return nil
+            }
+        }
+
+        return cgFrame
     }
 
     private func toggleAnchorMidXAppKit(on screen: NSScreen) -> CGFloat {
-        if let frame = toggleItem?.button?.window?.frame, frame.width > 0 {
-            return frame.midX
+        if let window = toggleItem?.button?.window,
+           window.screen == screen,
+           window.frame.width > 0
+        {
+            return window.frame.midX
         }
-        return screen.frame.maxX - MenuBarControlRole.toggle.defaultPreferredPosition
+        return screen.frame.maxX - 180
     }
 
     private func isPointInsideSecondaryBar(_ screenPointAppKit: NSPoint) -> Bool {

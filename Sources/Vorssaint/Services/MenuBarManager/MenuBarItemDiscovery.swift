@@ -150,11 +150,12 @@ enum MenuBarItemDiscovery {
     ) -> [MenuBarRawWindow] {
         _ = ownPID
         let runningAppsByPID = buildRunningAppsIndex()
-        var results = discoverViaCGWindowList(
+        let cgResult = discoverViaCGWindowList(
             context: context,
             excludingWindowIDs: excludingWindowIDs,
             runningAppsByPID: runningAppsByPID
         )
+        var results = cgResult.windows
 
         let shouldAugmentWithAX: Bool
         if #available(macOS 27, *) {
@@ -167,6 +168,7 @@ enum MenuBarItemDiscovery {
             let axExtras = discoverViaAXExtras(
                 context: context,
                 existingWindows: results,
+                excludedFrames: cgResult.excludedFrames,
                 runningAppsByPID: runningAppsByPID
             )
             results.append(contentsOf: axExtras)
@@ -195,9 +197,9 @@ enum MenuBarItemDiscovery {
         context: ScreenContext,
         excludingWindowIDs: Set<CGWindowID>,
         runningAppsByPID: [pid_t: RunningAppInfo]
-    ) -> [MenuBarRawWindow] {
+    ) -> (windows: [MenuBarRawWindow], excludedFrames: [CGRect]) {
         guard let windowList = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] else {
-            return []
+            return ([], [])
         }
 
         let statusLevel = Int(CGWindowLevelForKey(.statusWindow))
@@ -207,12 +209,25 @@ enum MenuBarItemDiscovery {
 
         var discovered: [MenuBarRawWindow] = []
         discovered.reserveCapacity(32)
+        var excludedFrames: [CGRect] = []
+        excludedFrames.reserveCapacity(excludingWindowIDs.count)
 
         for info in windowList {
             guard let windowNumber = (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
-                  windowNumber != 0,
-                  !excludingWindowIDs.contains(windowNumber)
+                  windowNumber != 0
             else {
+                continue
+            }
+
+            if excludingWindowIDs.contains(windowNumber) {
+                if let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
+                   let bounds = CGRect(dictionaryRepresentation: boundsDict),
+                   !bounds.isNull,
+                   bounds.width > 0,
+                   bounds.height > 0
+                {
+                    excludedFrames.append(bounds)
+                }
                 continue
             }
 
@@ -299,7 +314,7 @@ enum MenuBarItemDiscovery {
             )
         }
 
-        return discovered
+        return (discovered, excludedFrames)
     }
 
     // MARK: - macOS 27+ / AX Extras Augmentation
@@ -310,15 +325,14 @@ enum MenuBarItemDiscovery {
     private static func discoverViaAXExtras(
         context: ScreenContext,
         existingWindows: [MenuBarRawWindow],
+        excludedFrames: [CGRect],
         runningAppsByPID: [pid_t: RunningAppInfo]
     ) -> [MenuBarRawWindow] {
         let deadline = ProcessInfo.processInfo.systemUptime + axTotalBudget
         let cgScreenFrame = context.cgScreenFrame
-        let cgScreenTop = cgScreenFrame.minY
-        let menuBarHeight = context.menuBarHeight
 
         var augmented: [MenuBarRawWindow] = []
-        var occupiedFrames = existingWindows.map(\.frame)
+        var occupiedFrames = existingWindows.map(\.frame) + excludedFrames
 
         // 1. Check com.apple.MenuBarAgent host windows (macOS 27 hosted slots).
         for host in NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.MenuBarAgent")
@@ -339,7 +353,7 @@ enum MenuBarItemDiscovery {
                 for slot in slots {
                     guard ProcessInfo.processInfo.systemUptime < deadline else { break }
                     guard let frame = readAXFrameCG(slot, deadline: deadline),
-                          isValidAXSlotFrame(frame, cgScreenFrame: cgScreenFrame, cgScreenTop: cgScreenTop, menuBarHeight: menuBarHeight),
+                          isValidAXSlotFrame(frame, context: context),
                           !overlapsExisting(frame, existing: occupiedFrames)
                     else { continue }
 
@@ -387,7 +401,7 @@ enum MenuBarItemDiscovery {
             for child in children {
                 guard ProcessInfo.processInfo.systemUptime < deadline else { break }
                 guard let frame = readAXFrameCG(child, deadline: deadline),
-                      isValidAXSlotFrame(frame, cgScreenFrame: cgScreenFrame, cgScreenTop: cgScreenTop, menuBarHeight: menuBarHeight),
+                      isValidAXSlotFrame(frame, context: context),
                       !overlapsExisting(frame, existing: occupiedFrames)
                 else { continue }
 
@@ -415,10 +429,12 @@ enum MenuBarItemDiscovery {
 
     private static func isValidAXSlotFrame(
         _ frame: CGRect,
-        cgScreenFrame: CGRect,
-        cgScreenTop: CGFloat,
-        menuBarHeight: CGFloat
+        context: ScreenContext
     ) -> Bool {
+        let cgScreenFrame = context.cgScreenFrame
+        let cgScreenTop = cgScreenFrame.minY
+        let menuBarHeight = context.menuBarHeight
+
         guard frame.width > 0,
               frame.width < cgScreenFrame.width - 2,
               frame.height > 0,
@@ -428,7 +444,23 @@ enum MenuBarItemDiscovery {
         else {
             return false
         }
-        return frame.midX <= cgScreenFrame.maxX + 2
+
+        let onThisScreenHorizontally =
+            frame.midX >= cgScreenFrame.minX - 2 && frame.midX <= cgScreenFrame.maxX + 2
+        if !onThisScreenHorizontally {
+            let pushedOffLeft = frame.maxX < cgScreenFrame.minX + 2
+            guard pushedOffLeft else { return false }
+            let belongsToAnotherScreen = context.otherScreenCGFrames.contains { other in
+                frame.midX >= other.minX - 2
+                    && frame.midX <= other.maxX + 2
+                    && frame.minY >= other.minY - 4
+                    && frame.minY <= other.minY + menuBarHeight + 6
+            }
+            if belongsToAnotherScreen {
+                return false
+            }
+        }
+        return true
     }
 
     private static func overlapsExisting(_ candidate: CGRect, existing: [CGRect]) -> Bool {
@@ -539,7 +571,11 @@ enum MenuBarItemDiscovery {
         }
 
         for item in items where cache[item.id] == nil {
-            if let fallback = fallbackAppIcon(forPID: item.ownerPID, bundleIdentifier: item.bundleIdentifier) {
+            if let fallback = fallbackAppIcon(
+                forPID: item.ownerPID,
+                bundleIdentifier: item.bundleIdentifier,
+                scale: scaleFactor
+            ) {
                 cache[item.id] = fallback
             }
         }
@@ -547,8 +583,13 @@ enum MenuBarItemDiscovery {
         return cache
     }
 
-    /// Returns a cleanly resized 18x18 application icon for fallback display.
-    static func fallbackAppIcon(forPID pid: pid_t, bundleIdentifier: String?) -> NSImage? {
+    /// Returns a cleanly resized 18x18 application icon for fallback display, rendered off-main
+    /// safely via `CGContext` / `NSBitmapImageRep` without ever calling `NSImage.lockFocus()`.
+    static func fallbackAppIcon(
+        forPID pid: pid_t,
+        bundleIdentifier: String?,
+        scale: CGFloat = 2.0
+    ) -> NSImage? {
         var rawIcon: NSImage?
         if pid > 0, let running = NSRunningApplication(processIdentifier: pid) {
             rawIcon = running.icon
@@ -561,20 +602,65 @@ enum MenuBarItemDiscovery {
             rawIcon = NSWorkspace.shared.icon(forFile: appURL.path)
         }
         guard let source = rawIcon else { return nil }
-        return resizedIcon(source, to: NSSize(width: 18, height: 18))
+        return resizedIcon(source, to: NSSize(width: 18, height: 18), scale: max(1.0, scale))
     }
 
-    private static func resizedIcon(_ source: NSImage, to size: NSSize) -> NSImage {
-        let resized = NSImage(size: size)
-        resized.lockFocus()
-        defer { resized.unlockFocus() }
-        NSGraphicsContext.current?.imageInterpolation = .high
+    private static func resizedIcon(_ source: NSImage, to size: NSSize, scale: CGFloat = 2.0) -> NSImage {
+        let pixelWidth = max(1, Int((size.width * scale).rounded()))
+        let pixelHeight = max(1, Int((size.height * scale).rounded()))
+        var proposedRect = NSRect(origin: .zero, size: size)
+
+        if let cgSource = source.cgImage(forProposedRect: &proposedRect, context: nil, hints: nil),
+           let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+           let cgContext = CGContext(
+               data: nil,
+               width: pixelWidth,
+               height: pixelHeight,
+               bitsPerComponent: 8,
+               bytesPerRow: 0,
+               space: colorSpace,
+               bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+           )
+        {
+            cgContext.interpolationQuality = .high
+            cgContext.draw(cgSource, in: CGRect(x: 0, y: 0, width: pixelWidth, height: pixelHeight))
+            if let cgResized = cgContext.makeImage() {
+                return NSImage(cgImage: cgResized, size: size)
+            }
+        }
+
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: pixelWidth,
+            pixelsHigh: pixelHeight,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ), let context = NSGraphicsContext(bitmapImageRep: rep) else {
+            let copy = source.copy() as? NSImage ?? source
+            copy.size = size
+            return copy
+        }
+
+        rep.size = size
+        let previousContext = NSGraphicsContext.current
+        NSGraphicsContext.current = context
+        context.imageInterpolation = .high
         source.draw(
             in: NSRect(origin: .zero, size: size),
             from: .zero,
             operation: .copy,
             fraction: 1.0
         )
+        context.flushGraphics()
+        NSGraphicsContext.current = previousContext
+
+        let resized = NSImage(size: size)
+        resized.addRepresentation(rep)
         return resized
     }
 

@@ -1043,7 +1043,9 @@ enum GlobalShortcutRole: CaseIterable, Identifiable {
         case .menuBarToggleHidden:
             return [DefaultsKey.menuBarManagerEnabled, DefaultsKey.menuBarToggleHiddenShortcutEnabled]
         case .menuBarToggleAlwaysHidden:
-            return [DefaultsKey.menuBarManagerEnabled, DefaultsKey.menuBarToggleAlwaysHiddenShortcutEnabled]
+            return [DefaultsKey.menuBarManagerEnabled,
+                    DefaultsKey.menuBarAlwaysHiddenEnabled,
+                    DefaultsKey.menuBarToggleAlwaysHiddenShortcutEnabled]
         case .menuBarSearch:
             return [DefaultsKey.menuBarManagerEnabled, DefaultsKey.menuBarSearchShortcutEnabled]
         case .menuBarLayoutEditor:

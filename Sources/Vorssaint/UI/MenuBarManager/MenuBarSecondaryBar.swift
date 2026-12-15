@@ -21,6 +21,7 @@ final class MenuBarSecondaryBarController {
 
     private var localKeyMonitor: Any?
     private var globalKeyMonitor: Any?
+    private var localClickMonitor: Any?
     private var workspaceObservers: [NSObjectProtocol] = []
     private var appObservers: [NSObjectProtocol] = []
     private var layoutCancellable: AnyCancellable?
@@ -37,6 +38,7 @@ final class MenuBarSecondaryBarController {
 
         let panel = ensurePanel()
         reposition(panel: panel, anchorMidX: anchorMidX, on: screen)
+        scheduleDeferredReposition()
         installDismissObservers()
 
         let alreadyVisible = panel.isVisible && panel.alphaValue > 0.9
@@ -95,10 +97,16 @@ final class MenuBarSecondaryBarController {
         layoutCancellable = MenuBarManagerService.shared.$layout
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
-                self?.refreshGeometryIfVisible()
+                self?.scheduleDeferredReposition()
             }
 
         return created
+    }
+
+    private func scheduleDeferredReposition() {
+        DispatchQueue.main.async { [weak self] in
+            self?.refreshGeometryIfVisible()
+        }
     }
 
     private func refreshGeometryIfVisible() {
@@ -111,7 +119,9 @@ final class MenuBarSecondaryBarController {
 
     private func reposition(panel: OverlayPanel, anchorMidX: CGFloat, on screen: NSScreen) {
         let maxWidth = max(180, screen.visibleFrame.width - 32)
-        viewModel.maxWidth = maxWidth
+        if viewModel.maxWidth != maxWidth {
+            viewModel.maxWidth = maxWidth
+        }
         hostingView?.layoutSubtreeIfNeeded()
 
         let fitted = hostingView?.fittingSize ?? NSSize(width: 220, height: 40)
@@ -168,6 +178,31 @@ final class MenuBarSecondaryBarController {
             }
         }
 
+        localClickMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.leftMouseDown, .rightMouseDown]
+        ) { [weak self] event in
+            guard let self, let panel = self.panel, panel.isVisible else { return event }
+            guard event.window !== panel else { return event }
+
+            let mouse = NSEvent.mouseLocation
+            if panel.frame.contains(mouse) {
+                return event
+            }
+            let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) })
+                ?? self.lastScreen
+                ?? NSScreen.main
+                ?? NSScreen.screens.first
+            if let screen {
+                let topInset = max(screen.frame.maxY - screen.visibleFrame.maxY, screen.safeAreaInsets.top)
+                let menuBarHeight = topInset > 1 ? topInset : NSStatusBar.system.thickness
+                if mouse.y >= screen.frame.maxY - menuBarHeight {
+                    return event
+                }
+            }
+            self.dismissFromEnvironment()
+            return event
+        }
+
         let spaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.activeSpaceDidChangeNotification,
             object: nil,
@@ -199,6 +234,10 @@ final class MenuBarSecondaryBarController {
         if let globalKeyMonitor {
             NSEvent.removeMonitor(globalKeyMonitor)
             self.globalKeyMonitor = nil
+        }
+        if let localClickMonitor {
+            NSEvent.removeMonitor(localClickMonitor)
+            self.localClickMonitor = nil
         }
         for observer in workspaceObservers {
             NSWorkspace.shared.notificationCenter.removeObserver(observer)
@@ -244,6 +283,11 @@ private struct MenuBarSecondaryBarView: View {
         max(100, viewModel.maxWidth - 88)
     }
 
+    private var itemsScrollWidth: CGFloat {
+        guard !items.isEmpty else { return 0 }
+        return min(CGFloat(items.count) * 33 - 3, maxItemsScrollWidth)
+    }
+
     var body: some View {
         HStack(spacing: 6) {
             if items.isEmpty {
@@ -266,8 +310,7 @@ private struct MenuBarSecondaryBarView: View {
                     }
                     .padding(.vertical, 1)
                 }
-                .frame(maxWidth: maxItemsScrollWidth)
-                .fixedSize(horizontal: true, vertical: true)
+                .frame(width: itemsScrollWidth, height: 30)
             }
 
             Rectangle()
@@ -441,6 +484,8 @@ private final class ClickCatcherNSView: NSView {
     var onPressChanged: ((Bool) -> Void)?
 
     private var trackingArea: NSTrackingArea?
+    private var isLeftPressed = false
+    private var isRightPressed = false
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
@@ -469,10 +514,20 @@ private final class ClickCatcherNSView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        isLeftPressed = true
         onPressChanged?(true)
     }
 
+    override func mouseDragged(with event: NSEvent) {
+        guard isLeftPressed else { return }
+        let inside = bounds.contains(convert(event.locationInWindow, from: nil))
+        onHoverChanged?(inside)
+        onPressChanged?(inside)
+    }
+
     override func mouseUp(with event: NSEvent) {
+        guard isLeftPressed else { return }
+        isLeftPressed = false
         onPressChanged?(false)
         let location = convert(event.locationInWindow, from: nil)
         if bounds.contains(location) {
@@ -481,12 +536,34 @@ private final class ClickCatcherNSView: NSView {
     }
 
     override func rightMouseDown(with event: NSEvent) {
-        if let onRightClick {
+        if onRightClick != nil {
+            isRightPressed = true
             onPressChanged?(true)
-            onRightClick()
-            onPressChanged?(false)
         } else {
             super.rightMouseDown(with: event)
+        }
+    }
+
+    override func rightMouseDragged(with event: NSEvent) {
+        guard isRightPressed else {
+            super.rightMouseDragged(with: event)
+            return
+        }
+        let inside = bounds.contains(convert(event.locationInWindow, from: nil))
+        onHoverChanged?(inside)
+        onPressChanged?(inside)
+    }
+
+    override func rightMouseUp(with event: NSEvent) {
+        guard isRightPressed else {
+            super.rightMouseUp(with: event)
+            return
+        }
+        isRightPressed = false
+        onPressChanged?(false)
+        let location = convert(event.locationInWindow, from: nil)
+        if bounds.contains(location) {
+            onRightClick?()
         }
     }
 }

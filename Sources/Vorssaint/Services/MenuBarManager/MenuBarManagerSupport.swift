@@ -554,7 +554,8 @@ enum MenuBarManagerSupport {
         alwaysHiddenSeparatorFrame: CGRect?,
         alwaysHiddenEnabled: Bool,
         toggleFrame: CGRect?,
-        previousSections: [String: MenuBarSectionID]
+        previousSections: [String: MenuBarSectionID],
+        screenMinX: CGFloat = 0
     ) -> MenuBarLayoutState {
         // Pre-sort deterministically by horizontal position so duplicate items from the same app
         // receive stable occurrence indices regardless of WindowServer listing order.
@@ -599,7 +600,8 @@ enum MenuBarManagerSupport {
                 hiddenFrame: validHidden,
                 alwaysHiddenFrame: validAlwaysHidden,
                 alwaysHiddenEnabled: alwaysHiddenEnabled,
-                previousSections: previousSections
+                previousSections: previousSections,
+                screenMinX: screenMinX
             )
 
             let snapshot = MenuBarItemSnapshot(
@@ -919,9 +921,10 @@ enum MenuBarManagerSupport {
         hiddenFrame: CGRect?,
         alwaysHiddenFrame: CGRect?,
         alwaysHiddenEnabled: Bool,
-        previousSections: [String: MenuBarSectionID]
+        previousSections: [String: MenuBarSectionID],
+        screenMinX: CGFloat = 0
     ) -> MenuBarSectionID {
-        let isOffScreen = !raw.isOnScreen || raw.frame.maxX < 0
+        let isOffScreen = !raw.isOnScreen || raw.frame.maxX < screenMinX
 
         guard let hiddenFrame else {
             if isOffScreen, let previous = previousSections[itemID] {

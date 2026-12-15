@@ -86,16 +86,20 @@ actor MenuBarItemMover {
             return .immovableOrUnchanged
         }
 
-        if windowID != 0,
-           MenuBarItemDiscovery.liveFrame(forWindowID: windowID) == nil,
-           initialStartFrame.isEmpty
-        {
+        if windowID != 0, MenuBarItemDiscovery.liveFrame(forWindowID: windowID) == nil {
             return .itemNotFound
         }
 
         for pacingNs in Self.attemptPacingsNs {
+            guard !Task.isCancelled else {
+                return .immovableOrUnchanged
+            }
+
             let currentFrame: CGRect
-            if windowID != 0, let live = MenuBarItemDiscovery.liveFrame(forWindowID: windowID) {
+            if windowID != 0 {
+                guard let live = MenuBarItemDiscovery.liveFrame(forWindowID: windowID) else {
+                    return .itemNotFound
+                }
                 currentFrame = live
             } else if !initialStartFrame.isEmpty {
                 currentFrame = initialStartFrame
@@ -216,7 +220,85 @@ actor MenuBarItemMover {
         return true
     }
 
-    // MARK: - Open Popup Menu Detection
+    // MARK: - Open Popup Menu & Popover Detection
+
+    /// Snapshots all currently on-screen window IDs owned by `pid` so newly presented
+    /// popovers (`NSPopover`, Control Center panels, SwiftUI `MenuBarExtra(.window)`)
+    /// can be detected reliably after a click.
+    static func onScreenWindowIDs(forPID pid: pid_t) -> Set<CGWindowID> {
+        guard pid > 0,
+              let windowList = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]
+        else {
+            return []
+        }
+
+        var ids = Set<CGWindowID>()
+        for info in windowList {
+            guard let ownerPID = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+                  pid_t(ownerPID) == pid,
+                  let windowID = (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
+                  windowID != 0
+            else {
+                continue
+            }
+            let alpha = (info[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1.0
+            guard alpha > 0 else { continue }
+            ids.insert(windowID)
+        }
+        return ids
+    }
+
+    /// Returns `true` when `pid` currently owns either a popup menu window (`layer >= .popUpMenuWindow`)
+    /// or any newly appeared on-screen popover/window not present in `baselineWindowIDs`.
+    static func hasOpenMenuOrPopover(
+        forPID pid: pid_t,
+        baselineWindowIDs: Set<CGWindowID>,
+        menuBarHeight: CGFloat
+    ) -> Bool {
+        guard pid > 0,
+              let windowList = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]
+        else {
+            return false
+        }
+
+        let popupLevel = Int(CGWindowLevelForKey(.popUpMenuWindow))
+        let normalLevel = Int(CGWindowLevelForKey(.normalWindow))
+        let minPopoverHeight = max(24, menuBarHeight) + 6
+
+        for info in windowList {
+            guard let ownerPID = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+                  pid_t(ownerPID) == pid,
+                  let layer = (info[kCGWindowLayer as String] as? NSNumber)?.intValue
+            else {
+                continue
+            }
+
+            let alpha = (info[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1.0
+            guard alpha > 0 else { continue }
+
+            guard let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
+                  let bounds = CGRect(dictionaryRepresentation: boundsDict),
+                  bounds.width > 1,
+                  bounds.height > 1
+            else {
+                continue
+            }
+
+            if layer >= popupLevel {
+                return true
+            }
+
+            if layer >= normalLevel,
+               bounds.height > minPopoverHeight,
+               let windowID = (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
+               windowID != 0,
+               !baselineWindowIDs.contains(windowID)
+            {
+                return true
+            }
+        }
+        return false
+    }
 
     /// Returns `true` when `pid` currently owns an on-screen popup menu window (layer >= `.popUpMenuWindow`).
     static func hasOpenPopupMenu(forPID pid: pid_t) -> Bool {
@@ -250,19 +332,29 @@ actor MenuBarItemMover {
         return false
     }
 
-    /// Returns `true` when any external process currently displays a popup menu window.
-    static func hasAnyOpenPopupMenu(excludingPID: pid_t = ProcessInfo.processInfo.processIdentifier) -> Bool {
+    /// Returns `true` when any external process currently displays an open menu or
+    /// menu-bar-anchored popover (`NSPopover`, Control Center, `MenuBarExtra(.window)`),
+    /// while ignoring normal status items and unrelated full-screen HUD overlays.
+    static func hasAnyOpenPopupMenu(
+        menuBarHeight: CGFloat = 32,
+        menuBarTopCG: CGFloat = 0,
+        excludingPID: pid_t = ProcessInfo.processInfo.processIdentifier
+    ) -> Bool {
         guard let windowList = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]
         else {
             return false
         }
 
+        let floatingLevel = Int(CGWindowLevelForKey(.floatingWindow))
+        let statusLevel = Int(CGWindowLevelForKey(.statusWindow))
         let popupLevel = Int(CGWindowLevelForKey(.popUpMenuWindow))
+        let maxPopupLevel = popupLevel + 20
+        let minHeight = max(24, menuBarHeight) + 6
+
         for info in windowList {
             guard let ownerPID = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
                   pid_t(ownerPID) != excludingPID,
-                  let layer = (info[kCGWindowLayer as String] as? NSNumber)?.intValue,
-                  layer >= popupLevel
+                  let layer = (info[kCGWindowLayer as String] as? NSNumber)?.intValue
             else {
                 continue
             }
@@ -270,10 +362,32 @@ actor MenuBarItemMover {
             let alpha = (info[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1.0
             guard alpha > 0 else { continue }
 
-            if let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
-               let bounds = CGRect(dictionaryRepresentation: boundsDict),
-               bounds.width > 1,
-               bounds.height > 1
+            guard let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
+                  let bounds = CGRect(dictionaryRepresentation: boundsDict),
+                  bounds.width > 1,
+                  bounds.height > minHeight
+            else {
+                continue
+            }
+
+            // Exclude full-screen HUD overlays and screen-covering panels.
+            let isLikelyFullScreenOverlay = bounds.width >= 1_000 && bounds.height >= 650
+            if isLikelyFullScreenOverlay {
+                continue
+            }
+
+            let topNearMenuBar = bounds.minY >= menuBarTopCG - 8
+                && bounds.minY <= menuBarTopCG + max(24, menuBarHeight) + 32
+
+            if layer >= popupLevel && layer <= maxPopupLevel {
+                if topNearMenuBar || (bounds.width < 900 && bounds.height < 900) {
+                    return true
+                }
+                continue
+            }
+
+            if (layer == statusLevel || layer == statusLevel + 1 || layer == floatingLevel),
+               topNearMenuBar
             {
                 return true
             }

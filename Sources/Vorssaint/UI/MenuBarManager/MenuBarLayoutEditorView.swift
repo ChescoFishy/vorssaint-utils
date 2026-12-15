@@ -6,14 +6,37 @@ import Combine
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// Transient organizer UI state owned by `MenuBarLayoutOrganizerController` so
+/// closing or reopening the window cleanly resets filter, drag, and hover state.
+@MainActor
+final class MenuBarLayoutOrganizerState: ObservableObject {
+    @Published var filterText = ""
+    @Published var draggingItemID: String?
+    @Published var hoveredItemDropID: String?
+    @Published var hoveredSectionDrop: MenuBarSectionID?
+
+    func resetDragAndHoverState() {
+        draggingItemID = nil
+        hoveredItemDropID = nil
+        hoveredSectionDrop = nil
+    }
+
+    func resetTransientState() {
+        filterText = ""
+        resetDragAndHoverState()
+    }
+}
+
 /// Controls the pop-out resizable Menu Bar Layout Organizer window where users
 /// drag and drop status items across Visible, Hidden, and Always-Hidden sections.
 @MainActor
 final class MenuBarLayoutOrganizerController: NSObject, NSWindowDelegate {
     static let shared = MenuBarLayoutOrganizerController()
 
+    private let state = MenuBarLayoutOrganizerState()
     private var window: NSWindow?
     private var languageCancellable: AnyCancellable?
+    private var localKeyMonitor: Any?
 
     private static let defaultSize = NSSize(width: 720, height: 480)
     private static let minSize = NSSize(width: 560, height: 380)
@@ -25,6 +48,7 @@ final class MenuBarLayoutOrganizerController: NSObject, NSWindowDelegate {
     var isVisible: Bool { window?.isVisible == true }
 
     func show() {
+        state.resetDragAndHoverState()
         let window = ensureWindow()
         window.title = FeatureStrings.menuBarManager(L10n.shared.language).organizerTitle
 
@@ -32,13 +56,59 @@ final class MenuBarLayoutOrganizerController: NSObject, NSWindowDelegate {
             centerOnActiveScreen(window)
         }
 
+        installKeyMonitor()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         MenuBarManagerService.shared.refreshItems(captureIcons: true)
     }
 
     func hide() {
+        removeKeyMonitor()
+        state.resetTransientState()
         window?.orderOut(nil)
+    }
+
+    // MARK: - NSWindowDelegate
+
+    func windowWillClose(_ notification: Notification) {
+        removeKeyMonitor()
+        state.resetTransientState()
+    }
+
+    private func installKeyMonitor() {
+        removeKeyMonitor()
+        localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self,
+                  let window = self.window,
+                  window.isVisible,
+                  event.window === window,
+                  !(window.firstResponder is NSText),
+                  !ShortcutCapture.isCapturing else {
+                return event
+            }
+            let modifiers = event.modifierFlags
+                .intersection(.deviceIndependentFlagsMask)
+                .intersection([.command, .shift, .option, .control])
+            guard event.charactersIgnoringModifiers?.lowercased() == "z" else {
+                return event
+            }
+            if modifiers == .command {
+                MenuBarManagerService.shared.undoLastMove()
+                return nil
+            }
+            if modifiers == [.command, .shift] {
+                MenuBarManagerService.shared.redoLastMove()
+                return nil
+            }
+            return event
+        }
+    }
+
+    private func removeKeyMonitor() {
+        if let localKeyMonitor {
+            NSEvent.removeMonitor(localKeyMonitor)
+            self.localKeyMonitor = nil
+        }
     }
 
     private func ensureWindow() -> NSWindow {
@@ -58,7 +128,7 @@ final class MenuBarLayoutOrganizerController: NSObject, NSWindowDelegate {
         created.title = FeatureStrings.menuBarManager(L10n.shared.language).organizerTitle
         created.delegate = self
 
-        let host = NSHostingView(rootView: MenuBarLayoutOrganizerView())
+        let host = NSHostingView(rootView: MenuBarLayoutOrganizerView(state: state))
         created.contentView = host
 
         languageCancellable = L10n.shared.$language
@@ -92,15 +162,11 @@ final class MenuBarLayoutOrganizerController: NSObject, NSWindowDelegate {
 // MARK: - Organizer Root View
 
 struct MenuBarLayoutOrganizerView: View {
+    @ObservedObject var state: MenuBarLayoutOrganizerState
     @ObservedObject private var service = MenuBarManagerService.shared
     @ObservedObject private var permissions = Permissions.shared
     @ObservedObject private var l10n = L10n.shared
     @AppStorage(DefaultsKey.menuBarAlwaysHiddenEnabled) private var alwaysHiddenEnabled = false
-
-    @State private var filterText = ""
-    @State private var draggingItemID: String?
-    @State private var hoveredItemDropID: String?
-    @State private var hoveredSectionDrop: MenuBarSectionID?
 
     private var s: MenuBarManagerStrings { FeatureStrings.menuBarManager(l10n.language) }
 
@@ -170,13 +236,13 @@ struct MenuBarLayoutOrganizerView: View {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
-                TextField(s.filterPlaceholder, text: $filterText)
+                TextField(s.filterPlaceholder, text: $state.filterText)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12.5))
                     .frame(width: 145)
-                if !filterText.isEmpty {
+                if !state.filterText.isEmpty {
                     Button {
-                        filterText = ""
+                        state.filterText = ""
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .font(.system(size: 11))
@@ -205,7 +271,6 @@ struct MenuBarLayoutOrganizerView: View {
                 .help(s.undoButton)
                 .accessibilityLabel(s.undoButton)
                 .disabled(!service.canUndo || service.isMovingItem)
-                .keyboardShortcut("z", modifiers: .command)
 
                 Button {
                     service.redoLastMove()
@@ -215,7 +280,6 @@ struct MenuBarLayoutOrganizerView: View {
                 .help(s.redoButton)
                 .accessibilityLabel(s.redoButton)
                 .disabled(!service.canRedo || service.isMovingItem)
-                .keyboardShortcut("z", modifiers: [.command, .shift])
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
@@ -304,7 +368,7 @@ struct MenuBarLayoutOrganizerView: View {
 
     private func filteredItems(in section: MenuBarSectionID) -> [MenuBarItemSnapshot] {
         let items = service.layout.items(in: section)
-        let trimmed = filterText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = state.filterText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return items }
         let matchedIDs = Set(MenuBarManagerSupport.filterAndRank(items: items, query: trimmed).map(\.id))
         return items.filter { matchedIDs.contains($0.id) }
@@ -320,7 +384,7 @@ struct MenuBarLayoutOrganizerView: View {
     ) -> some View {
         let allInSection = service.layout.items(in: section)
         let displayed = filteredItems(in: section)
-        let isDropTargeted = isEnabled && hoveredSectionDrop == section && hoveredItemDropID == nil
+        let isDropTargeted = isEnabled && state.hoveredSectionDrop == section && state.hoveredItemDropID == nil
 
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
@@ -399,8 +463,8 @@ struct MenuBarLayoutOrganizerView: View {
             delegate: MenuBarSectionDropDelegate(
                 section: section,
                 isEnabled: isEnabled && permissions.accessibility && !service.isMovingItem,
-                draggingItemID: $draggingItemID,
-                hoveredSectionDrop: $hoveredSectionDrop,
+                draggingItemID: $state.draggingItemID,
+                hoveredSectionDrop: $state.hoveredSectionDrop,
                 onDropItemID: { draggedID in
                     guard service.layout.item(withID: draggedID) != nil else { return }
                     service.moveItem(draggedID, to: .intoSection(section, atStart: false))
@@ -413,7 +477,7 @@ struct MenuBarLayoutOrganizerView: View {
 
     @ViewBuilder
     private func itemChip(for item: MenuBarItemSnapshot) -> some View {
-        let isDropTargeted = hoveredItemDropID == item.id
+        let isDropTargeted = state.hoveredItemDropID == item.id
         let canDrag = item.isMovable && permissions.accessibility && !service.isMovingItem
 
         let chip = MenuBarLayoutItemChip(
@@ -430,8 +494,9 @@ struct MenuBarLayoutOrganizerView: View {
             delegate: MenuBarItemDropDelegate(
                 targetItem: item,
                 isEnabled: permissions.accessibility && !service.isMovingItem,
-                draggingItemID: $draggingItemID,
-                hoveredItemDropID: $hoveredItemDropID,
+                draggingItemID: $state.draggingItemID,
+                hoveredItemDropID: $state.hoveredItemDropID,
+                hoveredSectionDrop: $state.hoveredSectionDrop,
                 onDropItemID: { draggedID in
                     performDrop(draggedID: draggedID, onto: item)
                 }
@@ -440,7 +505,7 @@ struct MenuBarLayoutOrganizerView: View {
 
         if canDrag {
             chip.onDrag {
-                draggingItemID = item.id
+                state.draggingItemID = item.id
                 return NSItemProvider(object: item.id as NSString)
             }
         } else {
@@ -458,16 +523,18 @@ struct MenuBarLayoutOrganizerView: View {
 
         if item.isMovable && permissions.accessibility {
             let neighbors = service.layout.neighbors(of: item.id)
-            if neighbors.left != nil || neighbors.right != nil {
+            let movableLeft = neighbors.left?.isMovable == true ? neighbors.left : nil
+            let movableRight = neighbors.right?.isMovable == true ? neighbors.right : nil
+            if movableLeft != nil || movableRight != nil {
                 Divider()
-                if let left = neighbors.left {
+                if let left = movableLeft {
                     Button {
                         service.moveItem(item, to: .leftOf(itemID: left.id))
                     } label: {
                         Label(s.moveLeft, systemImage: "arrow.left")
                     }
                 }
-                if let right = neighbors.right {
+                if let right = movableRight {
                     Button {
                         service.moveItem(item, to: .rightOf(itemID: right.id))
                     } label: {
@@ -504,13 +571,27 @@ struct MenuBarLayoutOrganizerView: View {
 
     private func performDrop(draggedID: String, onto target: MenuBarItemSnapshot) {
         guard draggedID != target.id, service.layout.item(withID: draggedID) != nil else { return }
+        let targetSectionItems = service.layout.items(in: target.section)
         if !target.isMovable {
+            if target.section == .visible,
+               let draggedIndex = targetSectionItems.firstIndex(where: { $0.id == draggedID }),
+               let targetIndex = targetSectionItems.firstIndex(where: { $0.id == target.id })
+            {
+                var trailingImmovableStart = targetSectionItems.count
+                while trailingImmovableStart > 0, !targetSectionItems[trailingImmovableStart - 1].isMovable {
+                    trailingImmovableStart -= 1
+                }
+                if (targetIndex >= trailingImmovableStart && draggedIndex + 1 == trailingImmovableStart)
+                    || draggedIndex + 1 == targetIndex
+                {
+                    return
+                }
+            }
             // Drop immediately left of an immovable system item (e.g. Clock / Control Center).
             service.moveItem(draggedID, to: .leftOf(itemID: target.id))
             return
         }
 
-        let targetSectionItems = service.layout.items(in: target.section)
         if let draggedIndex = targetSectionItems.firstIndex(where: { $0.id == draggedID }),
            let targetIndex = targetSectionItems.firstIndex(where: { $0.id == target.id }),
            draggedIndex < targetIndex
@@ -649,6 +730,7 @@ private struct MenuBarItemDropDelegate: DropDelegate {
     let isEnabled: Bool
     @Binding var draggingItemID: String?
     @Binding var hoveredItemDropID: String?
+    @Binding var hoveredSectionDrop: MenuBarSectionID?
     let onDropItemID: (String) -> Void
 
     func validateDrop(info: DropInfo) -> Bool {
@@ -656,7 +738,9 @@ private struct MenuBarItemDropDelegate: DropDelegate {
     }
 
     func dropEntered(info: DropInfo) {
-        guard isEnabled, draggingItemID != targetItem.id else { return }
+        guard isEnabled else { return }
+        hoveredSectionDrop = nil
+        guard draggingItemID != targetItem.id else { return }
         hoveredItemDropID = targetItem.id
     }
 
@@ -667,19 +751,19 @@ private struct MenuBarItemDropDelegate: DropDelegate {
     }
 
     func dropUpdated(info: DropInfo) -> DropProposal? {
-        DropProposal(operation: isEnabled ? .move : .forbidden)
+        DropProposal(operation: (isEnabled && draggingItemID != targetItem.id) ? .move : .cancel)
     }
 
     func performDrop(info: DropInfo) -> Bool {
         hoveredItemDropID = nil
+        hoveredSectionDrop = nil
         let fallbackID = draggingItemID
         draggingItemID = nil
         guard isEnabled else { return false }
 
         if let provider = info.itemProviders(for: [UTType.plainText]).first {
             provider.loadObject(ofClass: NSString.self) { object, _ in
-                let resolvedID = (object as? String) ?? fallbackID
-                guard let resolvedID else { return }
+                guard let resolvedID = object as? String, !resolvedID.isEmpty else { return }
                 Task { @MainActor in
                     onDropItemID(resolvedID)
                 }
@@ -728,8 +812,7 @@ private struct MenuBarSectionDropDelegate: DropDelegate {
 
         if let provider = info.itemProviders(for: [UTType.plainText]).first {
             provider.loadObject(ofClass: NSString.self) { object, _ in
-                let resolvedID = (object as? String) ?? fallbackID
-                guard let resolvedID else { return }
+                guard let resolvedID = object as? String, !resolvedID.isEmpty else { return }
                 Task { @MainActor in
                     onDropItemID(resolvedID)
                 }

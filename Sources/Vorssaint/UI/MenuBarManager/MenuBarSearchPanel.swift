@@ -158,6 +158,9 @@ final class MenuBarSearchPanelController: NSObject, NSWindowDelegate {
                   event.window === panel || panel.isKeyWindow else {
                 return event
             }
+            if let textView = panel.firstResponder as? NSTextView, textView.hasMarkedText() {
+                return event
+            }
             return self.handleKeyDown(event) ? nil : event
         }
 
@@ -201,20 +204,26 @@ final class MenuBarSearchPanelController: NSObject, NSWindowDelegate {
 
     private func handleKeyDown(_ event: NSEvent) -> Bool {
         let items = viewModel.filteredItems(from: MenuBarManagerService.shared.layout)
+        let hasModifiers = !event.modifierFlags
+            .intersection([.command, .option, .control, .shift])
+            .isEmpty
 
         switch Int(event.keyCode) {
         case kVK_Escape:
             dismissPanel()
             return true
         case kVK_DownArrow:
+            guard !hasModifiers else { return false }
             guard !items.isEmpty else { return true }
             viewModel.selectedIndex = (viewModel.selectedIndex + 1) % items.count
             return true
         case kVK_UpArrow:
+            guard !hasModifiers else { return false }
             guard !items.isEmpty else { return true }
             viewModel.selectedIndex = (viewModel.selectedIndex - 1 + items.count) % items.count
             return true
         case kVK_Return, kVK_ANSI_KeypadEnter:
+            guard !hasModifiers else { return false }
             guard !items.isEmpty else { return true }
             let index = min(max(viewModel.selectedIndex, 0), items.count - 1)
             triggerAndClose(items[index])

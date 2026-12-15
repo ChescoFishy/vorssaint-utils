@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Vorssaint
 
+import AppKit
 import SwiftUI
 
 /// Vorssaint Settings page for the Menu Bar Manager feature.
@@ -133,7 +134,14 @@ struct MenuBarManagerSettingsView: View {
         }
         .toggleStyle(.switch)
         .onAppear {
+            service.refreshEnvironmentStatus()
             syncSpacingDraft()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            service.refreshEnvironmentStatus()
+            if !isEditingSpacing {
+                syncSpacingDraft()
+            }
         }
         .onChange(of: service.currentItemSpacing) { _, _ in
             if !isEditingSpacing {
@@ -456,13 +464,14 @@ struct MenuBarManagerSettingsView: View {
                 SettingsRow(symbol: "eye.slash.circle", title: s.shortcutToggleAlwaysHidden) {
                     Toggle(s.shortcutToggleAlwaysHidden, isOn: $toggleAlwaysHiddenShortcutEnabled)
                         .labelsHidden()
+                        .disabled(!alwaysHiddenEnabled)
                         .onChange(of: toggleAlwaysHiddenShortcutEnabled) { _, _ in
                             service.syncWithPreferences()
                         }
                 }
                 ShortcutPreferenceRow(
                     role: .menuBarToggleAlwaysHidden,
-                    isEnabled: toggleAlwaysHiddenShortcutEnabled
+                    isEnabled: alwaysHiddenEnabled && toggleAlwaysHiddenShortcutEnabled
                 ) {
                     service.syncWithPreferences()
                 }

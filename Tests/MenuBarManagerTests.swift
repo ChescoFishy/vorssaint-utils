@@ -623,6 +623,65 @@ enum MenuBarManagerTests {
         suite.expect(dupLayoutA.visible.map(\.id) == dupLayoutB.visible.map(\.id)
                      && dupLayoutA.visible.map(\.windowID) == [31, 32, 30],
                      "duplicate nil-title IDs are deterministic regardless of raw window listing order")
+
+        // Negative-X secondary display (left of primary, spanning [-1920, 0]):
+        // on-screen items have frame.maxX < 0 and must NOT be treated as off-screen.
+        let negScreenMinX: CGFloat = -1_920
+        let negToggle = CGRect(x: -100, y: 0, width: 24, height: 24)
+        let negCollapsedHidden = CGRect(x: -300 - 10_000, y: 0, width: 10_000, height: 24)       // [-10300, -300]
+        let negCollapsedAlwaysHidden = CGRect(x: -10_500 - 10_000, y: 0, width: 10_000, height: 24) // [-20500, -10500]
+        let negRawItems: [MenuBarRawWindow] = [
+            // On-screen item on the left display: frame.maxX = -176 (< 0), but >= screenMinX (-1920).
+            makeRawWindow(windowID: 40, ownerPID: 40, ownerName: "Raycast",
+                          bundleIdentifier: "com.raycast.macos", title: nil,
+                          x: -200, isOnScreen: true),
+            // Off-screen hidden item pushed left past -1920.
+            makeRawWindow(windowID: 41, ownerPID: 41, ownerName: "Slack",
+                          bundleIdentifier: "com.tinyspeck.slackmacgap", title: "Slack",
+                          x: -11_200, isOnScreen: false),
+            // Off-screen always-hidden item pushed past collapsed alwaysHiddenSeparator.
+            makeRawWindow(windowID: 42, ownerPID: 42, ownerName: "Tailscale",
+                          bundleIdentifier: "io.tailscale.ipn.macos", title: "Tailscale",
+                          x: -21_000, isOnScreen: false)
+        ]
+        // Even if Raycast previously belonged to .hidden before being moved on-screen,
+        // missing separator frames must keep it .visible when it is on-screen on a negative-X display.
+        let negPreviousSections: [String: MenuBarSectionID] = [
+            "com.raycast.macos|": .hidden,
+            "com.tinyspeck.slackmacgap|Slack": .hidden,
+            "io.tailscale.ipn.macos|Tailscale": .alwaysHidden
+        ]
+        let negMissingSepLayout = MenuBarManagerSupport.classifyItems(
+            negRawItems,
+            hiddenSeparatorFrame: nil,
+            alwaysHiddenSeparatorFrame: nil,
+            alwaysHiddenEnabled: true,
+            toggleFrame: negToggle,
+            previousSections: negPreviousSections,
+            screenMinX: negScreenMinX
+        )
+        suite.expect(negMissingSepLayout.visible.map(\.ownerName) == ["Raycast"],
+                     "on-screen item with frame.maxX < 0 on a negative-X display stays visible when separator frame is nil")
+        suite.expect(negMissingSepLayout.hidden.map(\.ownerName) == ["Slack"],
+                     "off-screen item left of screenMinX restores prior hidden section on a negative-X display")
+        suite.expect(negMissingSepLayout.alwaysHidden.map(\.ownerName) == ["Tailscale"],
+                     "off-screen item left of screenMinX restores prior alwaysHidden section on a negative-X display")
+
+        let negCollapsedLayout = MenuBarManagerSupport.classifyItems(
+            negRawItems,
+            hiddenSeparatorFrame: negCollapsedHidden,
+            alwaysHiddenSeparatorFrame: negCollapsedAlwaysHidden,
+            alwaysHiddenEnabled: true,
+            toggleFrame: negToggle,
+            previousSections: negPreviousSections,
+            screenMinX: negScreenMinX
+        )
+        suite.expect(negCollapsedLayout.controlOrderValid,
+                     "collapsed controls on a negative-X display report valid order")
+        suite.expect(negCollapsedLayout.visible.map(\.ownerName) == ["Raycast"]
+                     && negCollapsedLayout.hidden.map(\.ownerName) == ["Slack"]
+                     && negCollapsedLayout.alwaysHidden.map(\.ownerName) == ["Tailscale"],
+                     "collapsed layout classifies negative-X display items accurately across all sections")
     }
 
     // MARK: - 7. shouldUseSecondaryBar
