@@ -106,5 +106,16 @@ enum MenuBarManagerTests {
         }
         suite.expect(MenuBarManagerSupport.clampItemSpacing(-10) == 0 && MenuBarManagerSupport.clampItemSpacing(8) == 8 && MenuBarManagerSupport.clampItemSpacing(50) == 24,
                      "clampItemSpacing bounds")
+
+        var resetCalls = 0
+        suite.expect(!MenuBarManagerSupport.restoreSystemSpacingIfManaged(in: defaults) { resetCalls += 1 }
+                     && resetCalls == 0,
+                     "uninstall never clears global menu bar spacing when Vorssaint did not write it")
+        defaults.set(true, forKey: DefaultsKey.menuBarSpacingManagedByApp)
+        suite.expect(MenuBarManagerSupport.restoreSystemSpacingIfManaged(in: defaults) { resetCalls += 1 }
+                     && resetCalls == 1
+                     && !defaults.bool(forKey: DefaultsKey.menuBarSpacingManagedByApp)
+                     && SettingsBackupSupport.machineStateKeys.contains(DefaultsKey.menuBarSpacingManagedByApp),
+                     "uninstall restores global menu bar spacing when Vorssaint modified it and keeps the flag local")
     }
 }

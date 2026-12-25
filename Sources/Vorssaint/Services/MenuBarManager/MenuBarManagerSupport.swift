@@ -122,6 +122,16 @@ enum MenuBarManagerSupport {
     }
     static func clampItemSpacing(_ spacing: Int) -> Int { min(max(spacing, minItemSpacing), maxItemSpacing) }
 
+    /// Restores global menu bar spacing only when this app wrote it, leaving a user's
+    /// own pre-existing `NSStatusItemSpacing` customization untouched.
+    @discardableResult
+    static func restoreSystemSpacingIfManaged(in defaults: UserDefaults, reset: () -> Void) -> Bool {
+        guard defaults.bool(forKey: DefaultsKey.menuBarSpacingManagedByApp) else { return false }
+        reset()
+        defaults.set(false, forKey: DefaultsKey.menuBarSpacingManagedByApp)
+        return true
+    }
+
     private static func usableFrame(_ frame: CGRect?) -> CGRect? {
         guard let frame, !frame.isNull, frame.width > 0 else { return nil }
         return frame

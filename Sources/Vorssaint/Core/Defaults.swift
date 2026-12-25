@@ -383,6 +383,7 @@ enum DefaultsKey {
     static let menuBarToggleHiddenShortcut = "menuBarToggleHiddenShortcut"
     static let menuBarToggleAlwaysHiddenShortcutEnabled = "menuBarToggleAlwaysHiddenShortcutEnabled"
     static let menuBarToggleAlwaysHiddenShortcut = "menuBarToggleAlwaysHiddenShortcut"
+    static let menuBarSpacingManagedByApp = "menuBarSpacingManagedByApp"
     static let panelUtilityMedia = "panelUtilityMedia"
     static let panelUtilityClipboard = "panelUtilityClipboard"
     static let panelUtilityWindowLayout = "panelUtilityWindowLayout"
@@ -1725,6 +1726,7 @@ enum Defaults {
         DefaultsKey.menuBarToggleHiddenShortcut: GlobalShortcut.menuBarToggleHiddenDefault.storageValue,
         DefaultsKey.menuBarToggleAlwaysHiddenShortcutEnabled: false,
         DefaultsKey.menuBarToggleAlwaysHiddenShortcut: GlobalShortcut.menuBarToggleAlwaysHiddenDefault.storageValue,
+        DefaultsKey.menuBarSpacingManagedByApp: false,
         DefaultsKey.panelUtilityMedia: true,
         DefaultsKey.panelUtilityClipboard: true,
         DefaultsKey.panelUtilityWindowLayout: true,

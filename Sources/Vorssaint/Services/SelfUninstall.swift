@@ -197,6 +197,7 @@ enum SelfUninstall {
         // with a silent input and no indicator anywhere.
         MicMuteService.shared.unmuteForTeardown()
         MicMuteService.shared.suspend()
+        MenuBarManagerService.shared.tearDown()
         return mouseAccelerationRestored
     }
 
@@ -268,6 +269,7 @@ enum SelfUninstall {
 
     private static func removePreferences() {
         let id = bundleID
+        _ = MenuBarManagerService.restoreSystemSpacingForUninstall()
         UserDefaults.standard.removePersistentDomain(forName: id)
         FinderNewFileExchange.removeSnapshot()
         let home = NSHomeDirectory()
