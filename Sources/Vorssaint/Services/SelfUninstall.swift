@@ -197,6 +197,7 @@ enum SelfUninstall {
         // with a silent input and no indicator anywhere.
         MicMuteService.shared.unmuteForTeardown()
         MicMuteService.shared.suspend()
+        MenuBarActivitiesService.shared.tearDown()
         return mouseAccelerationRestored
     }
 

@@ -444,6 +444,7 @@ final class MenuBarActivitiesService: NSObject, ObservableObject, NSMenuDelegate
     }
 
     func tearDown() {
+        lastShouldShow = nil
         removeAllStatusItems()
         stopAllProviders()
     }
