@@ -445,5 +445,12 @@ enum MenuBarActivitiesTests {
                      && loopLen >= MenuBarActivitiesSupport.minimumTextStatusLength
                      && loopLen <= MenuBarActivitiesSupport.maximumStatusLength,
                      "Rotating Loop locks to the widest enabled slot so cycling never shifts neighboring menu bar icons")
+
+        let glassIconLen = MenuBarActivitiesSupport.fixedStatusItemLength(for: iconFolder, liquidGlass: true, measureText: measure)
+        let glassLoopLen = MenuBarActivitiesSupport.fixedStatusItemLength(for: loopItem, liquidGlass: true, measureText: measure)
+        suite.expect(glassIconLen == MenuBarActivitiesSupport.iconOnlyGlassStatusLength
+                     && glassLoopLen >= loopLen
+                     && glassLoopLen <= MenuBarActivitiesSupport.maximumStatusLength,
+                     "Liquid Glass capsule reserves consistent padding for icon-only and rotating status items")
     }
 }

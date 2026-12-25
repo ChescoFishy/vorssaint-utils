@@ -82,10 +82,141 @@ final class MenuBarActivitiesService: NSObject, ObservableObject, NSMenuDelegate
         let tooltip: String
         let usesMonospacedDigits: Bool
         let length: CGFloat
+        let liquidGlass: Bool
+    }
+
+    /// Pass-through Liquid Glass capsule hosted inside an NSStatusBarButton on
+    /// macOS 26+. Embedding the icon and label inside `NSGlassEffectView.contentView`
+    /// gives real Liquid Glass refraction and keeps rotation transitions clipped
+    /// cleanly to the glass bounds while letting all clicks and Command-drags pass
+    /// directly through to the status item button.
+    private final class StatusItemGlassChrome {
+        let rootView: NSView
+        let contentHost: NSView
+        let stackView: NSStackView
+        let imageView: NSImageView
+        let textField: NSTextField
+
+        static let pillHeight: CGFloat = 20
+
+        init?() {
+#if compiler(>=6.2)
+            guard #available(macOS 26.0, *) else { return nil }
+            let glass = PassThroughGlassEffectView()
+            glass.translatesAutoresizingMaskIntoConstraints = false
+            glass.style = .regular
+            glass.cornerRadius = Self.pillHeight / 2
+
+            let host = PassThroughContentView()
+            host.translatesAutoresizingMaskIntoConstraints = false
+            host.wantsLayer = true
+            host.layer?.masksToBounds = true
+
+            let imageView = PassThroughImageView()
+            imageView.translatesAutoresizingMaskIntoConstraints = false
+            imageView.imageScaling = .scaleProportionallyDown
+            imageView.contentTintColor = .labelColor
+            imageView.setContentHuggingPriority(.required, for: .horizontal)
+            imageView.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+            let label = PassThroughLabel(labelWithString: "")
+            label.translatesAutoresizingMaskIntoConstraints = false
+            label.lineBreakMode = .byTruncatingTail
+            label.maximumNumberOfLines = 1
+            label.alignment = .center
+            label.textColor = .labelColor
+            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+            let stack = PassThroughStackView(views: [imageView, label])
+            stack.translatesAutoresizingMaskIntoConstraints = false
+            stack.orientation = .horizontal
+            stack.alignment = .centerY
+            stack.spacing = 4
+
+            host.addSubview(stack)
+            NSLayoutConstraint.activate([
+                stack.centerXAnchor.constraint(equalTo: host.centerXAnchor),
+                stack.centerYAnchor.constraint(equalTo: host.centerYAnchor),
+                stack.leadingAnchor.constraint(greaterThanOrEqualTo: host.leadingAnchor, constant: 6),
+                stack.trailingAnchor.constraint(lessThanOrEqualTo: host.trailingAnchor, constant: -6),
+            ])
+
+            glass.contentView = host
+            self.rootView = glass
+            self.contentHost = host
+            self.stackView = stack
+            self.imageView = imageView
+            self.textField = label
+#else
+            return nil
+#endif
+        }
+
+        func install(in button: NSStatusBarButton) {
+            guard rootView.superview !== button else { return }
+            rootView.removeFromSuperview()
+            button.addSubview(rootView)
+            NSLayoutConstraint.activate([
+                rootView.leadingAnchor.constraint(equalTo: button.leadingAnchor, constant: 2),
+                rootView.trailingAnchor.constraint(equalTo: button.trailingAnchor, constant: -2),
+                rootView.centerYAnchor.constraint(equalTo: button.centerYAnchor),
+                rootView.heightAnchor.constraint(equalToConstant: Self.pillHeight),
+            ])
+        }
+
+        func uninstall() {
+            rootView.removeFromSuperview()
+        }
+
+        func apply(style: MenuBarActivityDisplayStyle, image: NSImage?, text: String, font: NSFont) {
+            switch style {
+            case .icon:
+                imageView.image = image
+                imageView.isHidden = false
+                textField.stringValue = ""
+                textField.isHidden = true
+            case .text:
+                imageView.image = nil
+                imageView.isHidden = true
+                textField.font = font
+                textField.stringValue = text
+                textField.isHidden = false
+            case .iconAndText:
+                imageView.image = image
+                imageView.isHidden = false
+                textField.font = font
+                textField.stringValue = text
+                textField.isHidden = false
+            }
+        }
+    }
+
+#if compiler(>=6.2)
+    @available(macOS 26.0, *)
+    private final class PassThroughGlassEffectView: NSGlassEffectView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+#endif
+
+    private final class PassThroughContentView: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+
+    private final class PassThroughStackView: NSStackView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+
+    private final class PassThroughImageView: NSImageView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+
+    private final class PassThroughLabel: NSTextField {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
 
     // Status items & menu contexts
     private var statusItems: [UUID: NSStatusItem] = [:]
+    private var statusGlassChrome: [UUID: StatusItemGlassChrome] = [:]
     private var lastButtonStates: [UUID: ButtonRenderState] = [:]
     private var lastDisplayedRotatingSlotID: [UUID: UUID] = [:]
     let menuContexts = NSMapTable<NSMenu, MenuContext>.weakToStrongObjects()
@@ -208,6 +339,15 @@ final class MenuBarActivitiesService: NSObject, ObservableObject, NSMenuDelegate
                 }
             )
         }
+        workspaceObservers.append(
+            wsCenter.addObserver(
+                forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                self?.refreshAllButtons()
+            }
+        )
 
         for name in [Notification.Name.NSSystemClockDidChange, .NSSystemTimeZoneDidChange] {
             systemClockObservers.append(
@@ -363,7 +503,7 @@ final class MenuBarActivitiesService: NSObject, ObservableObject, NSMenuDelegate
     // MARK: - Status Items & Memoized Rendering
 
     private func installStatusItem(for item: MenuBarActivityItem) -> NSStatusItem {
-        let initialLength = Self.fixedLength(for: item)
+        let initialLength = fixedLength(for: item)
         let statusItem = NSStatusBar.system.statusItem(withLength: initialLength)
         statusItem.autosaveName = item.autosaveName
         statusItem.behavior = []
@@ -389,6 +529,7 @@ final class MenuBarActivitiesService: NSObject, ObservableObject, NSMenuDelegate
     private func removeStatusItem(for id: UUID) {
         lastButtonStates.removeValue(forKey: id)
         lastDisplayedRotatingSlotID.removeValue(forKey: id)
+        statusGlassChrome.removeValue(forKey: id)?.uninstall()
         guard let statusItem = statusItems.removeValue(forKey: id) else { return }
         statusItem.menu = nil
         NSStatusBar.system.removeStatusItem(statusItem)
@@ -399,6 +540,10 @@ final class MenuBarActivitiesService: NSObject, ObservableObject, NSMenuDelegate
         statusItems.removeAll()
         lastButtonStates.removeAll()
         lastDisplayedRotatingSlotID.removeAll()
+        for (_, chrome) in statusGlassChrome {
+            chrome.uninstall()
+        }
+        statusGlassChrome.removeAll()
         for (_, statusItem) in existing {
             statusItem.menu = nil
             NSStatusBar.system.removeStatusItem(statusItem)
@@ -445,7 +590,8 @@ final class MenuBarActivitiesService: NSObject, ObservableObject, NSMenuDelegate
     }
 
     private func updateButton(statusItem: NSStatusItem, for item: MenuBarActivityItem) {
-        let fixedLength = Self.fixedLength(for: item)
+        let glassActive = isLiquidGlassActive
+        let fixedLength = fixedLength(for: item, liquidGlass: glassActive)
         if abs(statusItem.length - fixedLength) > 0.5 {
             statusItem.length = fixedLength
         }
@@ -464,7 +610,8 @@ final class MenuBarActivitiesService: NSObject, ObservableObject, NSMenuDelegate
             text: effectiveStyle == .icon ? "" : presentation.text,
             tooltip: presentation.tooltip,
             usesMonospacedDigits: presentation.usesMonospacedDigits,
-            length: fixedLength
+            length: fixedLength,
+            liquidGlass: glassActive
         )
 
         // Track rotating slot switches so transitions animate only on actual slot changes.
@@ -483,13 +630,40 @@ final class MenuBarActivitiesService: NSObject, ObservableObject, NSMenuDelegate
         guard lastButtonStates[item.id] != nextState else { return }
         lastButtonStates[item.id] = nextState
 
+        button.alignment = .center
+        button.toolTip = nextState.tooltip
+
+        if glassActive, let chrome = statusGlassChrome[item.id] ?? StatusItemGlassChrome() {
+            statusGlassChrome[item.id] = chrome
+            chrome.install(in: button)
+
+            // Clear button's own title/image so only the glass-embedded content draws.
+            button.image = Self.emptyStatusImage
+            button.imagePosition = .noImage
+            button.title = ""
+
+            if didSwitchRotatingSlot,
+               let animation = item.rotating?.transitionAnimation {
+                Self.applyRotationTransition(animation, to: chrome.contentHost)
+            }
+
+            let symbolImage = nextState.style == .text
+                ? nil
+                : Self.statusBarSymbolImage(named: nextState.symbolName)
+            let font = Self.menuBarFont(monospacedDigits: nextState.usesMonospacedDigits)
+            chrome.apply(style: nextState.style, image: symbolImage, text: nextState.text, font: font)
+            return
+        }
+
+        if let chrome = statusGlassChrome.removeValue(forKey: item.id) {
+            chrome.uninstall()
+        }
+
         if didSwitchRotatingSlot,
            let animation = item.rotating?.transitionAnimation {
             Self.applyRotationTransition(animation, to: button)
         }
 
-        button.alignment = .center
-        button.toolTip = nextState.tooltip
         switch nextState.style {
         case .icon:
             button.image = Self.statusBarSymbolImage(named: nextState.symbolName)
@@ -508,10 +682,11 @@ final class MenuBarActivitiesService: NSObject, ObservableObject, NSMenuDelegate
         }
     }
 
-    private static func fixedLength(for item: MenuBarActivityItem) -> CGFloat {
+    private func fixedLength(for item: MenuBarActivityItem, liquidGlass: Bool? = nil) -> CGFloat {
         let strings = FeatureStrings.menuBarActivities(L10n.shared.language)
         return MenuBarActivitiesSupport.fixedStatusItemLength(
             for: item,
+            liquidGlass: liquidGlass ?? isLiquidGlassActive,
             portsCountFormat: strings.portsCountFormat
         ) { text, monospaced in
             let font = Self.menuBarFont(monospacedDigits: monospaced)
@@ -520,11 +695,11 @@ final class MenuBarActivitiesService: NSObject, ObservableObject, NSMenuDelegate
     }
 
     private static func applyRotationTransition(_ animation: MenuBarRotationAnimation,
-                                                to button: NSStatusBarButton) {
+                                                to view: NSView) {
         guard animation != .none,
               !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
-        button.wantsLayer = true
-        guard let layer = button.layer else { return }
+        view.wantsLayer = true
+        guard let layer = view.layer else { return }
         layer.masksToBounds = true
 
         let transition = CATransition()
@@ -537,8 +712,7 @@ final class MenuBarActivitiesService: NSObject, ObservableObject, NSMenuDelegate
             transition.duration = 0.22
         case .slideUp:
             transition.type = .push
-            // On a flipped layer (NSStatusBarButton), .fromBottom enters from below and pushes upward.
-            transition.subtype = (layer.isGeometryFlipped || button.isFlipped) ? .fromBottom : .fromTop
+            transition.subtype = (layer.isGeometryFlipped || view.isFlipped) ? .fromBottom : .fromTop
             transition.duration = 0.24
         case .slideLeft:
             transition.type = .push

@@ -806,10 +806,12 @@ enum MenuBarActivitiesSupport {
     // MARK: - Consistent Fixed Menu Bar Length
 
     static let iconOnlyStatusLength: CGFloat = 28
+    static let iconOnlyGlassStatusLength: CGFloat = 32
     static let minimumTextStatusLength: CGFloat = 40
     static let maximumStatusLength: CGFloat = 176
     static let statusIconFootprint: CGFloat = 19
     static let statusHorizontalPadding: CGFloat = 14
+    static let statusGlassHorizontalPadding: CGFloat = 20
 
     /// Worst-case representative string for a leaf activity so its status item
     /// keeps a rock-solid constant width across live updates and rotations.
@@ -875,16 +877,18 @@ enum MenuBarActivitiesSupport {
     /// Rotating activities lock to the widest enabled slot in their loop so
     /// switching slots never shifts neighboring menu bar icons.
     static func fixedStatusItemLength(for item: MenuBarActivityItem,
+                                      liquidGlass: Bool = false,
                                       portsCountFormat: String = "%d ports",
                                       measureText: (String, Bool) -> CGFloat) -> CGFloat {
+        let iconWidth = liquidGlass ? iconOnlyGlassStatusLength : iconOnlyStatusLength
         if item.displayStyle == .icon {
-            return iconOnlyStatusLength
+            return iconWidth
         }
 
         if item.kind == .rotating {
             let slots = item.rotating?.enabledSlots ?? []
             guard !slots.isEmpty else {
-                return iconOnlyStatusLength
+                return iconWidth
             }
             let parentPrefix = sanitizedLabel(item.label)
             let widest = slots.map { slot -> CGFloat in
@@ -902,6 +906,7 @@ enum MenuBarActivitiesSupport {
                 return measuredLength(
                     text: combined,
                     style: item.displayStyle,
+                    liquidGlass: liquidGlass,
                     monospacedDigits: usesMonospacedDigits(for: slot.kind),
                     measureText: measureText
                 )
@@ -917,6 +922,7 @@ enum MenuBarActivitiesSupport {
         return measuredLength(
             text: ref,
             style: item.displayStyle,
+            liquidGlass: liquidGlass,
             monospacedDigits: usesMonospacedDigits(for: item.kind),
             measureText: measureText
         )
@@ -924,12 +930,15 @@ enum MenuBarActivitiesSupport {
 
     private static func measuredLength(text: String,
                                        style: MenuBarActivityDisplayStyle,
+                                       liquidGlass: Bool,
                                        monospacedDigits: Bool,
                                        measureText: (String, Bool) -> CGFloat) -> CGFloat {
-        guard !text.isEmpty else { return iconOnlyStatusLength }
+        let iconWidth = liquidGlass ? iconOnlyGlassStatusLength : iconOnlyStatusLength
+        guard !text.isEmpty else { return iconWidth }
         let textWidth = measureText(text, monospacedDigits)
         let iconSpace: CGFloat = style == .iconAndText ? statusIconFootprint : 0
-        let total = ceil(textWidth + iconSpace + statusHorizontalPadding)
+        let padding = liquidGlass ? statusGlassHorizontalPadding : statusHorizontalPadding
+        let total = ceil(textWidth + iconSpace + padding)
         return min(maximumStatusLength, max(minimumTextStatusLength, total))
     }
 

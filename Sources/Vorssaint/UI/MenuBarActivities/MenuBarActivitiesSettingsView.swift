@@ -519,21 +519,22 @@ struct MenuBarActivityBadgePreview: View {
             }
         }
         .foregroundStyle(.white)
-        .padding(.horizontal, compact ? 8 : 10)
-        .frame(minWidth: compact ? 28 : 32, minHeight: compact ? 24 : 26)
+        .padding(.horizontal, compact ? 9 : 11)
+        .frame(minWidth: compact ? 28 : 32, minHeight: compact ? 22 : 24)
         .background {
-            let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
 #if compiler(>=6.2)
             if #available(macOS 26.0, *),
                MenuBarActivitiesSupport.usesLiquidGlass(enabled: liquidGlass, reduceTransparency: reduceTransparency) {
-                shape
-                    .fill(Color.black.opacity(0.55))
-                    .glassEffect(.regular, in: shape)
+                Capsule()
+                    .fill(Color.black.opacity(0.45))
+                    .glassEffect(.regular, in: Capsule())
             } else {
-                shape.fill(Color.black.opacity(0.82))
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(Color.black.opacity(0.82))
             }
 #else
-            shape.fill(Color.black.opacity(0.82))
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(Color.black.opacity(0.82))
 #endif
         }
     }
