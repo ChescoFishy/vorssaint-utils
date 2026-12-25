@@ -12,8 +12,14 @@ enum MenuBarActivityKind: String, Codable, CaseIterable, Identifiable {
     case listeningPorts
     case worldClock
     case peripheralBattery
+    case rotating
 
     var id: String { rawValue }
+
+    /// Kinds that can be placed inside a rotating loop (everything except rotating itself).
+    static var rotatableCases: [MenuBarActivityKind] {
+        allCases.filter { $0 != .rotating }
+    }
 
     var defaultSymbolName: String {
         switch self {
@@ -24,13 +30,14 @@ enum MenuBarActivityKind: String, Codable, CaseIterable, Identifiable {
         case .listeningPorts: return "network"
         case .worldClock: return "globe"
         case .peripheralBattery: return "battery.75percent"
+        case .rotating: return "arrow.triangle.2.circlepath"
         }
     }
 
     var defaultDisplayStyle: MenuBarActivityDisplayStyle {
         switch self {
         case .finderFolder: return .icon
-        case .aiAgents, .calendarEvent, .timer, .listeningPorts, .worldClock, .peripheralBattery:
+        case .aiAgents, .calendarEvent, .timer, .listeningPorts, .worldClock, .peripheralBattery, .rotating:
             return .iconAndText
         }
     }
@@ -234,6 +241,24 @@ struct MenuBarPeripheralBatteryConfig: Codable, Equatable {
     }
 }
 
+struct MenuBarRotatingConfig: Codable, Equatable {
+    var rotationIntervalSeconds: Int
+    var skipIdleSlots: Bool
+    var slots: [MenuBarActivityItem]
+
+    init(rotationIntervalSeconds: Int = 5,
+         skipIdleSlots: Bool = true,
+         slots: [MenuBarActivityItem] = MenuBarActivitiesSupport.defaultRotatingSlots()) {
+        self.rotationIntervalSeconds = MenuBarActivitiesSupport.sanitizedRotationInterval(rotationIntervalSeconds)
+        self.skipIdleSlots = skipIdleSlots
+        self.slots = MenuBarActivitiesSupport.sanitizedRotatingSlots(slots)
+    }
+
+    var enabledSlots: [MenuBarActivityItem] {
+        slots.filter { $0.isEnabled && $0.isValid && $0.kind != .rotating }
+    }
+}
+
 // MARK: - Unified Activity Item
 
 struct MenuBarActivityItem: Codable, Identifiable, Equatable {
@@ -251,6 +276,7 @@ struct MenuBarActivityItem: Codable, Identifiable, Equatable {
     var ports: MenuBarPortsConfig?
     var worldClock: MenuBarWorldClockConfig?
     var peripheralBattery: MenuBarPeripheralBatteryConfig?
+    var rotating: MenuBarRotatingConfig?
 
     init(id: UUID = UUID(),
          kind: MenuBarActivityKind,
@@ -264,7 +290,8 @@ struct MenuBarActivityItem: Codable, Identifiable, Equatable {
          timer: MenuBarTimerConfig? = nil,
          ports: MenuBarPortsConfig? = nil,
          worldClock: MenuBarWorldClockConfig? = nil,
-         peripheralBattery: MenuBarPeripheralBatteryConfig? = nil) {
+         peripheralBattery: MenuBarPeripheralBatteryConfig? = nil,
+         rotating: MenuBarRotatingConfig? = nil) {
         self.id = id
         self.kind = kind
         self.displayStyle = displayStyle ?? kind.defaultDisplayStyle
@@ -278,6 +305,7 @@ struct MenuBarActivityItem: Codable, Identifiable, Equatable {
         self.ports = kind == .listeningPorts ? (ports ?? MenuBarPortsConfig()) : nil
         self.worldClock = kind == .worldClock ? (worldClock ?? MenuBarWorldClockConfig()) : nil
         self.peripheralBattery = kind == .peripheralBattery ? (peripheralBattery ?? MenuBarPeripheralBatteryConfig()) : nil
+        self.rotating = kind == .rotating ? (rotating ?? MenuBarRotatingConfig()) : nil
     }
 
     var effectiveSymbolName: String {
@@ -306,6 +334,8 @@ struct MenuBarActivityItem: Codable, Identifiable, Equatable {
         switch kind {
         case .finderFolder:
             return !(folder?.path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        case .rotating:
+            return !(rotating?.enabledSlots.isEmpty ?? true)
         default:
             return true
         }
@@ -512,6 +542,7 @@ struct MenuBarActivityTimerState: Equatable {
 
 enum MenuBarActivitiesSupport {
     static let maximumItems = 16
+    static let maximumRotatingSlots = 10
     static let maximumLabelLength = 32
     static let maximumDirectoryEntries = 100
     static let maximumSubmenuDepth = 12
@@ -519,6 +550,7 @@ enum MenuBarActivitiesSupport {
     static let allowedCalendarLeadHours = [2, 4, 8, 12, 24]
     static let allowedPortsRefreshIntervals = [5, 10, 30, 60]
     static let allowedPeripheralRefreshIntervals = [30, 60, 120, 300]
+    static let allowedRotationIntervals = [3, 5, 8, 10, 15, 30, 60]
 
     static let defaultWorldClockTimeZones: [String] = [
         "UTC",
@@ -550,6 +582,7 @@ enum MenuBarActivitiesSupport {
     ]
 
     static let symbolGallery: [String] = [
+        "arrow.triangle.2.circlepath",
         "folder.fill",
         "folder",
         "arrow.down.circle.fill",
@@ -654,8 +687,81 @@ enum MenuBarActivitiesSupport {
                     refreshIntervalSeconds: $0.refreshIntervalSeconds,
                     deviceNameFilter: $0.deviceNameFilter
                 )
+            },
+            rotating: item.rotating.map {
+                MenuBarRotatingConfig(
+                    rotationIntervalSeconds: $0.rotationIntervalSeconds,
+                    skipIdleSlots: $0.skipIdleSlots,
+                    slots: $0.slots
+                )
             }
         )
+    }
+
+    static func defaultRotatingSlots() -> [MenuBarActivityItem] {
+        [
+            MenuBarActivityItem(kind: .aiAgents),
+            MenuBarActivityItem(kind: .calendarEvent),
+            MenuBarActivityItem(kind: .worldClock),
+            MenuBarActivityItem(kind: .peripheralBattery),
+        ]
+    }
+
+    static func sanitizedRotationInterval(_ seconds: Int) -> Int {
+        allowedRotationIntervals.contains(seconds) ? seconds : 5
+    }
+
+    static func sanitizedRotatingSlots(_ slots: [MenuBarActivityItem]) -> [MenuBarActivityItem] {
+        var seen = Set<UUID>()
+        return slots.compactMap { slot in
+            guard slot.kind != .rotating else { return nil }
+            let clean = sanitizedItem(slot)
+            guard clean.isValid, seen.insert(clean.id).inserted else { return nil }
+            return clean
+        }.prefix(maximumRotatingSlots).map { $0 }
+    }
+
+    /// Expands enabled top-level items plus any enabled slots nested inside
+    /// enabled rotating activities so providers and permission checks see every
+    /// active leaf widget.
+    static func effectiveActiveLeafItems(from items: [MenuBarActivityItem]) -> [MenuBarActivityItem] {
+        var result: [MenuBarActivityItem] = []
+        for item in items where item.isEnabled {
+            if item.kind == .rotating {
+                if let slots = item.rotating?.enabledSlots {
+                    result.append(contentsOf: slots)
+                }
+            } else {
+                result.append(item)
+            }
+        }
+        return result
+    }
+
+    /// Picks the next eligible slot index in a rotating loop, wrapping around.
+    /// Falls back to index 0 (or the first eligible index) when out of bounds.
+    static func nextRotatingIndex(current: Int,
+                                  slotCount: Int,
+                                  eligibleIndices: [Int]) -> Int? {
+        guard slotCount > 0 else { return nil }
+        let pool = eligibleIndices.filter { $0 >= 0 && $0 < slotCount }
+        let candidates = pool.isEmpty ? Array(0..<slotCount) : pool
+        if let next = candidates.first(where: { $0 > current }) {
+            return next
+        }
+        return candidates.first
+    }
+
+    /// Resolves the currently displayed slot index, snapping to the first
+    /// eligible slot if the current one became idle/disabled/removed.
+    static func resolvedRotatingIndex(current: Int,
+                                      slotCount: Int,
+                                      eligibleIndices: [Int]) -> Int? {
+        guard slotCount > 0 else { return nil }
+        let pool = eligibleIndices.filter { $0 >= 0 && $0 < slotCount }
+        let candidates = pool.isEmpty ? Array(0..<slotCount) : pool
+        if candidates.contains(current) { return current }
+        return candidates.first
     }
 
     static func reordered(_ items: [MenuBarActivityItem], moving source: UUID, to target: UUID) -> [MenuBarActivityItem] {

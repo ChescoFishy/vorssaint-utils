@@ -541,11 +541,13 @@ extension AppFeature {
                 return isAvailable(.notch) && boolFor(DefaultsKey.notchEnabled)
                     && !(stringFor(DefaultsKey.notchHiddenModules) ?? "").split(separator: ",").contains("calendar")
             case (.menuBarActivities, .filesAndFolders):
-                return MenuBarActivitiesSupport.decode(dataFor(DefaultsKey.menuBarActivitiesItems))
-                    .contains { $0.isEnabled && $0.kind == .finderFolder }
+                return MenuBarActivitiesSupport.effectiveActiveLeafItems(
+                    from: MenuBarActivitiesSupport.decode(dataFor(DefaultsKey.menuBarActivitiesItems))
+                ).contains { $0.kind == .finderFolder }
             case (.menuBarActivities, .calendar):
-                return MenuBarActivitiesSupport.decode(dataFor(DefaultsKey.menuBarActivitiesItems))
-                    .contains { $0.isEnabled && $0.kind == .calendarEvent }
+                return MenuBarActivitiesSupport.effectiveActiveLeafItems(
+                    from: MenuBarActivitiesSupport.decode(dataFor(DefaultsKey.menuBarActivitiesItems))
+                ).contains { $0.kind == .calendarEvent }
             case (.notch, .accessibility):
                 return (boolFor(DefaultsKey.notchVolume) && isAvailable(.mixer))
                     || (boolFor(DefaultsKey.notchKeyboardLight) && isAvailable(.brightness))

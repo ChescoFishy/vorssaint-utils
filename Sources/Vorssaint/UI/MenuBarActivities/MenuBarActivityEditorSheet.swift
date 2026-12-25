@@ -14,13 +14,15 @@ struct MenuBarActivityEditorSheet: View {
 
     @ObservedObject private var permissions = Permissions.shared
     @State private var customSymbolDraft = ""
+    @State private var editingSlot: MenuBarActivityItem?
+    @State private var isCreatingSlot = false
 
     private static let symbols = MenuBarActivitiesSupport.symbolGallery.filter {
         MenuBarActivitiesService.symbolExists($0)
     }
 
     private var showsIconPicker: Bool {
-        draft.displayStyle == .icon || draft.displayStyle == .iconAndText
+        draft.kind != .rotating && (draft.displayStyle == .icon || draft.displayStyle == .iconAndText)
     }
 
     private var showsLabelField: Bool {
@@ -92,6 +94,7 @@ struct MenuBarActivityEditorSheet: View {
                         iconPickerSection
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(20)
             }
 
@@ -114,10 +117,24 @@ struct MenuBarActivityEditorSheet: View {
             .padding(.horizontal, 20)
             .padding(.vertical, 14)
         }
-        .frame(width: 470, height: 560)
+        .frame(width: 480, height: draft.kind == .rotating ? 600 : 560)
         .onAppear {
             if !Self.symbols.contains(draft.effectiveSymbolName) {
                 customSymbolDraft = draft.effectiveSymbolName
+            }
+        }
+        .sheet(item: $editingSlot) { slot in
+            MenuBarActivityEditorSheet(
+                draft: slot,
+                isNew: isCreatingSlot,
+                strings: strings
+            ) { saved in
+                upsertSlot(saved)
+                editingSlot = nil
+                isCreatingSlot = false
+            } cancel: {
+                editingSlot = nil
+                isCreatingSlot = false
             }
         }
     }
@@ -170,6 +187,7 @@ struct MenuBarActivityEditorSheet: View {
                     .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
             TextField(
                 strings.customSymbolPlaceholder,
@@ -214,6 +232,8 @@ struct MenuBarActivityEditorSheet: View {
             worldClockConfigSection
         case .peripheralBattery:
             peripheralBatteryConfigSection
+        case .rotating:
+            rotatingConfigSection
         }
     }
 
@@ -488,6 +508,284 @@ struct MenuBarActivityEditorSheet: View {
                 .labelsHidden()
                 .textFieldStyle(.roundedBorder)
             }
+        }
+    }
+
+    // 8. Rotating Loop
+    private var rotatingConfigSection: some View {
+        let binding = Binding<MenuBarRotatingConfig>(
+            get: { draft.rotating ?? MenuBarRotatingConfig() },
+            set: { draft.rotating = $0 }
+        )
+        let slots = binding.wrappedValue.slots
+        let canAddSlot = slots.count < MenuBarActivitiesSupport.maximumRotatingSlots
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(strings.rotatingIntervalLabel)
+                Spacer()
+                Picker(strings.rotatingIntervalLabel, selection: binding.rotationIntervalSeconds) {
+                    ForEach(MenuBarActivitiesSupport.allowedRotationIntervals, id: \.self) { sec in
+                        Text("\(sec)s").tag(sec)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .fixedSize()
+            }
+
+            Toggle(strings.rotatingSkipIdleTitle, isOn: binding.skipIdleSlots)
+
+            Divider()
+
+            // Quick-add selector for putting any activity into the loop
+            VStack(alignment: .leading, spacing: 7) {
+                Text(strings.rotatingQuickAddTitle)
+                    .font(.callout.weight(.medium))
+                FlowLayoutLite(spacing: 6) {
+                    ForEach(MenuBarActivityKind.rotatableCases) { kind in
+                        let alreadyInLoop = slots.contains { $0.kind == kind && $0.isEnabled }
+                        Button {
+                            addSlot(ofKind: kind)
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: kind.defaultSymbolName)
+                                    .font(.system(size: 11, weight: .semibold))
+                                Text(kind == .finderFolder ? strings.rotatingAddFolderSlot : slotKindTitle(kind))
+                                    .font(.caption.weight(.medium))
+                                Image(systemName: alreadyInLoop ? "checkmark.circle.fill" : "plus.circle")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(alreadyInLoop ? Color.accentColor : Color.secondary)
+                            }
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .fill(alreadyInLoop ? Color.accentColor.opacity(0.12) : Color.secondary.opacity(0.08))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .strokeBorder(alreadyInLoop ? Color.accentColor.opacity(0.5) : Color.secondary.opacity(0.14), lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!canAddSlot)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            // Ordered loop items
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(strings.rotatingLoopItemsTitle)
+                        .font(.callout.weight(.medium))
+                    Spacer()
+                    Text("\(binding.wrappedValue.enabledSlots.count)/\(MenuBarActivitiesSupport.maximumRotatingSlots)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                if slots.isEmpty {
+                    Text(strings.rotatingEmptySlotsHint)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .padding(.vertical, 4)
+                } else {
+                    VStack(spacing: 0) {
+                        ForEach(Array(slots.enumerated()), id: \.element.id) { index, slot in
+                            HStack(spacing: 8) {
+                                Text("\(index + 1)")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 16, height: 16)
+                                    .background(Circle().fill(Color.secondary.opacity(0.14)))
+
+                                Image(systemName: slot.effectiveSymbolName)
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(Color.accentColor)
+                                    .frame(width: 18)
+
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(slotTitle(slot))
+                                        .font(.callout)
+                                        .lineLimit(1)
+                                    if let detail = slotDetail(slot) {
+                                        Text(detail)
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                    }
+                                }
+
+                                Spacer(minLength: 4)
+
+                                Button { moveSlot(at: index, offset: -1) } label: {
+                                    Image(systemName: "chevron.up")
+                                        .font(.system(size: 10, weight: .semibold))
+                                }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(.secondary)
+                                .disabled(index == 0)
+
+                                Button { moveSlot(at: index, offset: 1) } label: {
+                                    Image(systemName: "chevron.down")
+                                        .font(.system(size: 10, weight: .semibold))
+                                }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(.secondary)
+                                .disabled(index == slots.count - 1)
+
+                                Button {
+                                    isCreatingSlot = false
+                                    editingSlot = slot
+                                } label: {
+                                    Image(systemName: "pencil")
+                                        .font(.system(size: 11))
+                                }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(.secondary)
+
+                                Button { removeSlot(id: slot.id) } label: {
+                                    Image(systemName: "trash")
+                                        .font(.system(size: 11))
+                                }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(.secondary)
+
+                                Toggle(isOn: Binding(
+                                    get: { slot.isEnabled },
+                                    set: { setSlotEnabled(id: slot.id, isEnabled: $0) }
+                                )) { EmptyView() }
+                                .labelsHidden()
+                                .toggleStyle(.switch)
+                                .controlSize(.mini)
+                            }
+                            .padding(.vertical, 6)
+                            .padding(.horizontal, 8)
+                            if index < slots.count - 1 {
+                                Divider().padding(.leading, 32)
+                            }
+                        }
+                    }
+                    .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+
+                if binding.wrappedValue.enabledSlots.isEmpty && !slots.isEmpty {
+                    Text(strings.rotatingEmptySlotsHint)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+            }
+        }
+    }
+
+    private func addSlot(ofKind kind: MenuBarActivityKind) {
+        var config = draft.rotating ?? MenuBarRotatingConfig()
+        guard config.slots.count < MenuBarActivitiesSupport.maximumRotatingSlots else { return }
+        if kind == .finderFolder {
+            let panel = NSOpenPanel()
+            panel.canChooseDirectories = true
+            panel.canChooseFiles = false
+            panel.allowsMultipleSelection = false
+            panel.canCreateDirectories = false
+            NSApp.activate(ignoringOtherApps: true)
+            guard panel.runModal() == .OK, let url = panel.url else { return }
+            let path = MenuBarActivitiesSupport.standardizedPath(url.path)
+            let symbol = MenuBarActivitiesSupport.defaultSymbol(forPath: path)
+            config.slots.append(MenuBarActivityItem(
+                kind: .finderFolder,
+                displayStyle: .iconAndText,
+                symbolName: symbol,
+                folder: MenuBarFolderConfig(path: path)
+            ))
+            draft.rotating = config
+        } else {
+            config.slots.append(MenuBarActivityItem(kind: kind))
+            draft.rotating = config
+        }
+    }
+
+    private func upsertSlot(_ saved: MenuBarActivityItem) {
+        var config = draft.rotating ?? MenuBarRotatingConfig()
+        let clean = MenuBarActivitiesSupport.sanitizedItem(saved)
+        guard clean.kind != .rotating, clean.isValid else { return }
+        if let index = config.slots.firstIndex(where: { $0.id == clean.id }) {
+            config.slots[index] = clean
+        } else if config.slots.count < MenuBarActivitiesSupport.maximumRotatingSlots {
+            config.slots.append(clean)
+        }
+        draft.rotating = config
+    }
+
+    private func removeSlot(id: UUID) {
+        var config = draft.rotating ?? MenuBarRotatingConfig()
+        config.slots.removeAll { $0.id == id }
+        draft.rotating = config
+    }
+
+    private func setSlotEnabled(id: UUID, isEnabled: Bool) {
+        var config = draft.rotating ?? MenuBarRotatingConfig()
+        guard let index = config.slots.firstIndex(where: { $0.id == id }) else { return }
+        config.slots[index].isEnabled = isEnabled
+        draft.rotating = config
+    }
+
+    private func moveSlot(at index: Int, offset: Int) {
+        var config = draft.rotating ?? MenuBarRotatingConfig()
+        let target = index + offset
+        guard config.slots.indices.contains(index), config.slots.indices.contains(target) else { return }
+        let moved = config.slots.remove(at: index)
+        config.slots.insert(moved, at: target)
+        draft.rotating = config
+    }
+
+    private func slotKindTitle(_ kind: MenuBarActivityKind) -> String {
+        switch kind {
+        case .finderFolder: return strings.kindFinderFolder
+        case .aiAgents: return strings.kindAIAgents
+        case .calendarEvent: return strings.kindCalendar
+        case .timer: return strings.kindTimer
+        case .listeningPorts: return strings.kindListeningPorts
+        case .worldClock: return strings.kindWorldClock
+        case .peripheralBattery: return strings.kindPeripheralBattery
+        case .rotating: return strings.kindRotating
+        }
+    }
+
+    private func slotTitle(_ slot: MenuBarActivityItem) -> String {
+        let custom = MenuBarActivitiesSupport.sanitizedLabel(slot.label)
+        if !custom.isEmpty { return custom }
+        switch slot.kind {
+        case .finderFolder:
+            return slot.folder?.folderName ?? strings.kindFinderFolder
+        case .worldClock:
+            let tz = slot.worldClock?.timeZoneIdentifier ?? "UTC"
+            return MenuBarActivitiesSupport.curatedWorldClockTimeZones.first(where: { $0.id == tz })?.name ?? tz
+        default:
+            return slotKindTitle(slot.kind)
+        }
+    }
+
+    private func slotDetail(_ slot: MenuBarActivityItem) -> String? {
+        switch slot.kind {
+        case .finderFolder:
+            return MenuBarActivitiesSupport.abbreviatedPath(slot.folder?.path ?? "")
+        case .aiAgents:
+            let cfg = slot.aiAgents ?? MenuBarAIAgentsConfig()
+            return cfg.providerFilter.agentProvider?.displayName ?? strings.providerAuto
+        case .worldClock:
+            return slot.worldClock?.timeZoneIdentifier
+        case .listeningPorts:
+            let filter = slot.ports?.portFilter ?? ""
+            return filter.isEmpty ? nil : filter
+        case .peripheralBattery:
+            let filter = slot.peripheralBattery?.deviceNameFilter ?? ""
+            return filter.isEmpty ? nil : filter
+        default:
+            return nil
         }
     }
 

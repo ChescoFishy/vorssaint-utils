@@ -338,5 +338,61 @@ enum MenuBarActivitiesTests {
         )
         suite.expect(filteredBattery.menuBarText == "78%" && filteredBattery.symbolName == "keyboard",
                      "Peripheral Battery honors optional device name filter")
+
+        // MARK: - Widget 8: Rotating Loop
+
+        let nestedRotating = MenuBarActivityItem(kind: .rotating)
+        let rotatingFolderSlot = MenuBarActivityItem(kind: .finderFolder, folder: MenuBarFolderConfig(path: "/tmp"))
+        let rotatingCalendarSlot = MenuBarActivityItem(kind: .calendarEvent)
+        let rotatingAgentsSlot = MenuBarActivityItem(kind: .aiAgents)
+        let rotatingClockSlot = MenuBarActivityItem(kind: .worldClock)
+        let rotatingItem = MenuBarActivityItem(
+            kind: .rotating,
+            rotating: MenuBarRotatingConfig(
+                rotationIntervalSeconds: 8,
+                skipIdleSlots: true,
+                slots: [rotatingAgentsSlot, rotatingCalendarSlot, rotatingClockSlot, rotatingFolderSlot, nestedRotating]
+            )
+        )
+        suite.expect(rotatingItem.isValid && rotatingItem.rotating?.slots.count == 4,
+                     "Rotating activity strips nested rotating items and retains valid slots")
+        suite.expect(MenuBarActivitiesSupport.decode(MenuBarActivitiesSupport.encode([rotatingItem])) == [rotatingItem],
+                     "Rotating activity and its embedded slots round-trip cleanly through JSON")
+
+        let emptyRotating = MenuBarActivityItem(
+            kind: .rotating,
+            rotating: MenuBarRotatingConfig(slots: [])
+        )
+        suite.expect(!emptyRotating.isValid, "Rotating activity with no enabled slots is invalid")
+
+        // Permissions propagate through nested rotating slots
+        let nestedCalendarActive = AppFeature.activeFeatures(
+            using: .calendar,
+            isAvailable: { $0 == .menuBarActivities },
+            boolFor: { $0 == DefaultsKey.menuBarActivitiesEnabled },
+            stringFor: { _ in nil },
+            dataFor: { $0 == DefaultsKey.menuBarActivitiesItems ? MenuBarActivitiesSupport.encode([rotatingItem]) : nil }
+        )
+        let nestedFolderActive = AppFeature.activeFeatures(
+            using: .filesAndFolders,
+            isAvailable: { $0 == .menuBarActivities },
+            boolFor: { $0 == DefaultsKey.menuBarActivitiesEnabled },
+            stringFor: { _ in nil },
+            dataFor: { $0 == DefaultsKey.menuBarActivitiesItems ? MenuBarActivitiesSupport.encode([rotatingItem]) : nil }
+        )
+        suite.expect(nestedCalendarActive == [.menuBarActivities] && nestedFolderActive == [.menuBarActivities],
+                     "Permissions portal detects calendar and folder slots nested inside a Rotating Loop")
+
+        // Rotation index advancement, idle skipping, wrap-around, and all-idle fallback
+        suite.expect(MenuBarActivitiesSupport.nextRotatingIndex(current: 0, slotCount: 4, eligibleIndices: [0, 2, 3]) == 2,
+                     "nextRotatingIndex skips ineligible idle slots")
+        suite.expect(MenuBarActivitiesSupport.nextRotatingIndex(current: 3, slotCount: 4, eligibleIndices: [0, 2, 3]) == 0,
+                     "nextRotatingIndex wraps back to the first eligible slot")
+        suite.expect(MenuBarActivitiesSupport.nextRotatingIndex(current: 1, slotCount: 3, eligibleIndices: []) == 2,
+                     "nextRotatingIndex falls back to cycling all slots when every slot is idle")
+        suite.expect(MenuBarActivitiesSupport.resolvedRotatingIndex(current: 1, slotCount: 4, eligibleIndices: [0, 2]) == 0,
+                     "resolvedRotatingIndex snaps to the first eligible slot when current slot becomes idle")
+        suite.expect(MenuBarActivitiesSupport.resolvedRotatingIndex(current: 2, slotCount: 4, eligibleIndices: [0, 2]) == 2,
+                     "resolvedRotatingIndex preserves current slot while still eligible")
     }
 }

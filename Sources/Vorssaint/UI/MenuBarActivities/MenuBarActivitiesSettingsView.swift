@@ -281,7 +281,7 @@ struct MenuBarActivitiesSettingsView: View {
                                 .foregroundStyle(.tertiary)
                         }
                         .padding(10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                         .background(
                             RoundedRectangle(cornerRadius: 10, style: .continuous)
                                 .fill(Color.secondary.opacity(0.06))
@@ -350,6 +350,7 @@ struct MenuBarActivitiesSettingsView: View {
         case .listeningPorts: return s.kindListeningPorts
         case .worldClock: return s.kindWorldClock
         case .peripheralBattery: return s.kindPeripheralBattery
+        case .rotating: return s.kindRotating
         }
     }
 
@@ -362,6 +363,7 @@ struct MenuBarActivitiesSettingsView: View {
         case .listeningPorts: return s.kindListeningPortsCaption
         case .worldClock: return s.kindWorldClockCaption
         case .peripheralBattery: return s.kindPeripheralBatteryCaption
+        case .rotating: return s.kindRotatingCaption
         }
     }
 
@@ -409,6 +411,17 @@ struct MenuBarActivitiesSettingsView: View {
                 return "\(s.kindPeripheralBattery) · \(cfg.refreshIntervalSeconds)s"
             }
             return "\(s.kindPeripheralBattery) · \(cfg.deviceNameFilter)"
+        case .rotating:
+            let cfg = item.rotating ?? MenuBarRotatingConfig()
+            let count = cfg.enabledSlots.count
+            let summary = String(format: s.rotatingSummaryFormat, count, cfg.rotationIntervalSeconds)
+            let slotNames = cfg.enabledSlots.prefix(3).map { slot in
+                let custom = MenuBarActivitiesSupport.sanitizedLabel(slot.label)
+                if !custom.isEmpty { return custom }
+                if slot.kind == .finderFolder { return slot.folder?.folderName ?? s.kindFinderFolder }
+                return kindTitle(slot.kind)
+            }.joined(separator: ", ")
+            return slotNames.isEmpty ? summary : "\(summary) · \(slotNames)"
         }
     }
 }
@@ -421,6 +434,13 @@ struct MenuBarActivityBadgePreview: View {
     var compact = false
 
     private var drawableSymbol: String {
+        if item.kind == .rotating, let first = item.rotating?.enabledSlots.first {
+            let candidate = first.effectiveSymbolName
+            if MenuBarActivitiesService.symbolExists(candidate) {
+                return candidate
+            }
+            return first.kind.defaultSymbolName
+        }
         let candidate = item.effectiveSymbolName
         if MenuBarActivitiesService.symbolExists(candidate) {
             return candidate
@@ -429,12 +449,16 @@ struct MenuBarActivityBadgePreview: View {
     }
 
     private var sampleText: String {
-        let custom = MenuBarActivitiesSupport.sanitizedLabel(item.label)
-        switch item.kind {
+        sampleText(for: item)
+    }
+
+    private func sampleText(for target: MenuBarActivityItem) -> String {
+        let custom = MenuBarActivitiesSupport.sanitizedLabel(target.label)
+        switch target.kind {
         case .finderFolder:
-            return item.effectiveLabel
+            return target.effectiveLabel
         case .aiAgents:
-            let metric = (item.aiAgents ?? MenuBarAIAgentsConfig()).metric
+            let metric = (target.aiAgents ?? MenuBarAIAgentsConfig()).metric
             let value: String
             switch metric {
             case .limitAndReset: value = "64% · 1h 42m"
@@ -451,18 +475,29 @@ struct MenuBarActivityBadgePreview: View {
             let sample = "24:59"
             return custom.isEmpty ? sample : "\(custom) \(sample)"
         case .listeningPorts:
-            let value = item.displayStyle == .text && custom.isEmpty ? String(format: strings.portsCountFormat, 3) : "3"
+            let value = target.displayStyle == .text && custom.isEmpty ? String(format: strings.portsCountFormat, 3) : "3"
             return custom.isEmpty ? value : "\(custom) \(value)"
         case .worldClock:
-            let cfg = item.worldClock ?? MenuBarWorldClockConfig()
-            return MenuBarActivitiesSupport.formatWorldClockMenuBarText(config: cfg, customLabel: item.label, now: Date())
+            let cfg = target.worldClock ?? MenuBarWorldClockConfig()
+            return MenuBarActivitiesSupport.formatWorldClockMenuBarText(config: cfg, customLabel: target.label, now: Date())
         case .peripheralBattery:
             return custom.isEmpty ? "82%" : "\(custom) 82%"
+        case .rotating:
+            guard let first = target.rotating?.enabledSlots.first else {
+                return custom.isEmpty ? strings.kindRotating : custom
+            }
+            let inner = sampleText(for: first)
+            return custom.isEmpty ? inner : "\(custom) · \(inner)"
         }
     }
 
     var body: some View {
         HStack(spacing: 4) {
+            if item.kind == .rotating {
+                Image(systemName: "arrow.triangle.2.circlepath")
+                    .font(.system(size: compact ? 9.5 : 10.5, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.75))
+            }
             if item.displayStyle == .icon || item.displayStyle == .iconAndText {
                 Image(systemName: drawableSymbol)
                     .font(.system(size: compact ? 12 : 13, weight: .regular))

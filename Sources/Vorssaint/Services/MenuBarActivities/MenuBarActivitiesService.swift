@@ -93,11 +93,18 @@ final class MenuBarActivitiesService: NSObject, ObservableObject, NSMenuDelegate
     private var lastEncodedItemsData: Data?
     private var isDisplayAsleep = false
 
+    struct RotatingRuntimeState {
+        var currentSlotIndex: Int = 0
+        var isPaused: Bool = false
+        var lastAdvancedAt: Date = Date()
+    }
+
     // Live cached readings per provider family (only populated while demanded)
     private(set) var latestAgentSnapshot = AgentUsageSnapshot()
     private(set) var calendarEvents: [NotchCalendarEvent] = []
     private(set) var calendarHasAccess = false
     private(set) var timerStates: [UUID: MenuBarActivityTimerState] = [:]
+    private(set) var rotatingStates: [UUID: RotatingRuntimeState] = [:]
     private(set) var listeningPorts: [PortManagerEntry] = []
     private(set) var peripheralDevices: [PeripheralBatteryDevice] = []
 
@@ -118,6 +125,7 @@ final class MenuBarActivitiesService: NSObject, ObservableObject, NSMenuDelegate
     private var calendarPermCancellable: AnyCancellable?
 
     private var timerTickTimer: Timer?
+    private var rotationTickTimer: Timer?
 
     private var portsTimer: Timer?
     private var portsRefreshInterval: Int = 0
@@ -252,9 +260,18 @@ final class MenuBarActivitiesService: NSObject, ObservableObject, NSMenuDelegate
         for staleID in statusItems.keys where !activeIDs.contains(staleID) {
             removeStatusItem(for: staleID)
         }
-        let knownIDs = Set(items.map(\.id))
-        for timerID in timerStates.keys where !knownIDs.contains(timerID) {
+        let knownTopIDs = Set(items.map(\.id))
+        let knownLeafIDs = Set(items.flatMap { item -> [UUID] in
+            if item.kind == .rotating, let slots = item.rotating?.slots {
+                return [item.id] + slots.map(\.id)
+            }
+            return [item.id]
+        })
+        for timerID in timerStates.keys where !knownLeafIDs.contains(timerID) {
             timerStates.removeValue(forKey: timerID)
+        }
+        for rotID in rotatingStates.keys where !knownTopIDs.contains(rotID) {
+            rotatingStates.removeValue(forKey: rotID)
         }
 
         syncProviders(for: activeItems)
@@ -295,6 +312,7 @@ final class MenuBarActivitiesService: NSObject, ObservableObject, NSMenuDelegate
 
     func remove(id: UUID) {
         timerStates.removeValue(forKey: id)
+        rotatingStates.removeValue(forKey: id)
         save(items.filter { $0.id != id })
     }
 
@@ -369,17 +387,34 @@ final class MenuBarActivitiesService: NSObject, ObservableObject, NSMenuDelegate
     }
 
     private func refreshButtons(matching kind: MenuBarActivityKind) {
-        for item in items where item.isEnabled && item.kind == kind {
-            if let statusItem = statusItems[item.id] {
+        let now = Date()
+        for item in items where item.isEnabled {
+            if item.kind == kind {
+                if let statusItem = statusItems[item.id] {
+                    updateButton(statusItem: statusItem, for: item)
+                }
+            } else if item.kind == .rotating,
+                      let resolved = activeRotatingSlot(for: item, now: now),
+                      resolved.slot.kind == kind,
+                      let statusItem = statusItems[item.id] {
                 updateButton(statusItem: statusItem, for: item)
             }
         }
     }
 
     private func refreshButton(for id: UUID) {
-        guard let item = items.first(where: { $0.id == id && $0.isEnabled }),
-              let statusItem = statusItems[id] else { return }
-        updateButton(statusItem: statusItem, for: item)
+        if let item = items.first(where: { $0.id == id && $0.isEnabled }),
+           let statusItem = statusItems[id] {
+            updateButton(statusItem: statusItem, for: item)
+            return
+        }
+        // Also refresh any parent rotating item containing this slot ID (e.g. a timer slot).
+        for item in items where item.isEnabled && item.kind == .rotating {
+            if item.rotating?.enabledSlots.contains(where: { $0.id == id }) == true,
+               let statusItem = statusItems[item.id] {
+                updateButton(statusItem: statusItem, for: item)
+            }
+        }
     }
 
     private func updateButton(statusItem: NSStatusItem, for item: MenuBarActivityItem) {
@@ -559,6 +594,75 @@ final class MenuBarActivitiesService: NSObject, ObservableObject, NSMenuDelegate
                 tooltip: tooltip,
                 usesMonospacedDigits: true
             )
+
+        case .rotating:
+            guard let resolved = activeRotatingSlot(for: item, now: now) else {
+                return ButtonPresentation(
+                    symbolName: item.effectiveSymbolName,
+                    text: customLabel,
+                    tooltip: strings.kindRotating,
+                    usesMonospacedDigits: false
+                )
+            }
+            let slotPresentation = buttonPresentation(for: resolved.slot)
+            let text = customLabel.isEmpty
+                ? slotPresentation.text
+                : (slotPresentation.text.isEmpty ? customLabel : "\(customLabel) · \(slotPresentation.text)")
+            let tooltip = String(
+                format: strings.rotatingShowingFormat,
+                resolved.index + 1,
+                resolved.totalCount,
+                slotPresentation.tooltip
+            )
+            return ButtonPresentation(
+                symbolName: slotPresentation.symbolName,
+                text: text,
+                tooltip: tooltip,
+                usesMonospacedDigits: slotPresentation.usesMonospacedDigits
+            )
+        }
+    }
+
+    // MARK: - Rotating Loop Helpers
+
+    func activeRotatingSlot(for item: MenuBarActivityItem, now: Date) -> (slot: MenuBarActivityItem, index: Int, totalCount: Int)? {
+        guard item.kind == .rotating, let config = item.rotating else { return nil }
+        let slots = config.enabledSlots
+        guard !slots.isEmpty else { return nil }
+        let state = rotatingStates[item.id] ?? RotatingRuntimeState()
+        let eligible = eligibleSlotIndices(for: slots, skipIdle: config.skipIdleSlots, now: now)
+        guard let index = MenuBarActivitiesSupport.resolvedRotatingIndex(
+            current: state.currentSlotIndex,
+            slotCount: slots.count,
+            eligibleIndices: eligible
+        ) else { return nil }
+        return (slots[index], index, slots.count)
+    }
+
+    private func eligibleSlotIndices(for slots: [MenuBarActivityItem], skipIdle: Bool, now: Date) -> [Int] {
+        guard skipIdle else { return Array(slots.indices) }
+        return slots.indices.filter { isSlotNonIdle(slots[$0], now: now) }
+    }
+
+    private func isSlotNonIdle(_ slot: MenuBarActivityItem, now: Date) -> Bool {
+        switch slot.kind {
+        case .finderFolder, .worldClock, .rotating:
+            return true
+        case .timer:
+            return timerStates[slot.id]?.isActive == true
+        case .calendarEvent:
+            guard calendarHasAccess else { return true }
+            let cfg = slot.calendar ?? MenuBarCalendarConfig()
+            return MenuBarActivitiesSupport.summarizeCalendar(events: calendarEvents, config: cfg, now: now).highlightedEvent != nil
+        case .peripheralBattery:
+            let cfg = slot.peripheralBattery ?? MenuBarPeripheralBatteryConfig()
+            return MenuBarActivitiesSupport.summarizePeripheralBattery(devices: peripheralDevices, config: cfg).highlightedDevice != nil
+        case .listeningPorts:
+            let cfg = slot.ports ?? MenuBarPortsConfig()
+            return !MenuBarActivitiesSupport.summarizePorts(entries: listeningPorts, config: cfg).entries.isEmpty
+        case .aiAgents:
+            let cfg = slot.aiAgents ?? MenuBarAIAgentsConfig()
+            return !MenuBarActivitiesSupport.summarizeAgentUsage(snapshot: latestAgentSnapshot, config: cfg, now: now).providers.isEmpty
         }
     }
 
@@ -570,8 +674,10 @@ final class MenuBarActivitiesService: NSObject, ObservableObject, NSMenuDelegate
             return
         }
 
+        let leafItems = MenuBarActivitiesSupport.effectiveActiveLeafItems(from: activeItems)
+
         // 1. AI Agents
-        let agentItems = activeItems.filter { $0.kind == .aiAgents }
+        let agentItems = leafItems.filter { $0.kind == .aiAgents }
         if !agentItems.isEmpty {
             let needsCountdownTick = agentItems.contains { ($0.aiAgents ?? MenuBarAIAgentsConfig()).needsCountdownTick }
             startAgentsProviderIfNeeded(needsCountdownTick: needsCountdownTick)
@@ -580,17 +686,17 @@ final class MenuBarActivitiesService: NSObject, ObservableObject, NSMenuDelegate
         }
 
         // 2. Calendar
-        if activeItems.contains(where: { $0.kind == .calendarEvent }) {
+        if leafItems.contains(where: { $0.kind == .calendarEvent }) {
             startCalendarProviderIfNeeded()
         } else {
             stopCalendarProvider()
         }
 
         // 3. Timer
-        syncTimerTicker(activeTimerItems: activeItems.filter { $0.kind == .timer })
+        syncTimerTicker(activeTimerItems: leafItems.filter { $0.kind == .timer })
 
         // 4. Listening Ports
-        let portItems = activeItems.filter { $0.kind == .listeningPorts }
+        let portItems = leafItems.filter { $0.kind == .listeningPorts }
         if !portItems.isEmpty {
             let interval = portItems.map { ($0.ports ?? MenuBarPortsConfig()).refreshIntervalSeconds }.min() ?? 10
             startPortsProvider(intervalSeconds: interval)
@@ -599,7 +705,7 @@ final class MenuBarActivitiesService: NSObject, ObservableObject, NSMenuDelegate
         }
 
         // 5. World Clock
-        let clockItems = activeItems.filter { $0.kind == .worldClock }
+        let clockItems = leafItems.filter { $0.kind == .worldClock }
         if !clockItems.isEmpty {
             let needsSeconds = clockItems.contains { ($0.worldClock ?? MenuBarWorldClockConfig()).showSeconds }
             startClockProvider(showSeconds: needsSeconds)
@@ -608,13 +714,16 @@ final class MenuBarActivitiesService: NSObject, ObservableObject, NSMenuDelegate
         }
 
         // 6. Peripheral Battery
-        let batteryItems = activeItems.filter { $0.kind == .peripheralBattery }
+        let batteryItems = leafItems.filter { $0.kind == .peripheralBattery }
         if !batteryItems.isEmpty {
             let interval = batteryItems.map { ($0.peripheralBattery ?? MenuBarPeripheralBatteryConfig()).refreshIntervalSeconds }.min() ?? 60
             startPeripheralProvider(intervalSeconds: interval)
         } else {
             stopPeripheralProvider()
         }
+
+        // 7. Rotating loops
+        syncRotationTicker(activeRotatingItems: activeItems.filter { $0.kind == .rotating })
     }
 
     private func pausePeriodicTimers() {
@@ -624,6 +733,8 @@ final class MenuBarActivitiesService: NSObject, ObservableObject, NSMenuDelegate
         calendarTickTimer = nil
         timerTickTimer?.invalidate()
         timerTickTimer = nil
+        rotationTickTimer?.invalidate()
+        rotationTickTimer = nil
         portsTimer?.invalidate()
         portsTimer = nil
         portsRefreshInterval = 0
@@ -639,6 +750,7 @@ final class MenuBarActivitiesService: NSObject, ObservableObject, NSMenuDelegate
         stopAgentsProvider()
         stopCalendarProvider()
         stopTimerTicker()
+        stopRotationTicker()
         stopPortsProvider()
         stopClockProvider()
         stopPeripheralProvider()
@@ -730,8 +842,8 @@ final class MenuBarActivitiesService: NSObject, ObservableObject, NSMenuDelegate
 
     func refreshCalendarEvents() {
         guard let reader = calendarReader else { return }
-        let maxLeadHours = items
-            .filter { $0.isEnabled && $0.kind == .calendarEvent }
+        let maxLeadHours = MenuBarActivitiesSupport.effectiveActiveLeafItems(from: items)
+            .filter { $0.kind == .calendarEvent }
             .map { ($0.calendar ?? MenuBarCalendarConfig()).leadHours }
             .max() ?? 12
         calendarTask?.cancel()
@@ -779,7 +891,9 @@ final class MenuBarActivitiesService: NSObject, ObservableObject, NSMenuDelegate
     private func tickTimers() {
         let now = Date()
         var anyRunning = false
-        for item in items where item.isEnabled && item.kind == .timer {
+        let leafTimers = MenuBarActivitiesSupport.effectiveActiveLeafItems(from: items)
+            .filter { $0.kind == .timer }
+        for item in leafTimers {
             guard var state = timerStates[item.id] else { continue }
             let didFinish = state.tick(now: now)
             timerStates[item.id] = state
@@ -796,6 +910,69 @@ final class MenuBarActivitiesService: NSObject, ObservableObject, NSMenuDelegate
         }
         if !anyRunning {
             stopTimerTicker()
+        }
+    }
+
+    // Rotation Ticker
+    private func syncRotationTicker(activeRotatingItems: [MenuBarActivityItem]) {
+        guard !isDisplayAsleep else {
+            stopRotationTicker()
+            return
+        }
+        let needsTicker = activeRotatingItems.contains { item in
+            let slotsCount = item.rotating?.enabledSlots.count ?? 0
+            let paused = rotatingStates[item.id]?.isPaused ?? false
+            return slotsCount > 1 && !paused
+        }
+        if needsTicker {
+            guard rotationTickTimer == nil else { return }
+            let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
+                self?.tickRotations()
+            }
+            timer.tolerance = 0.2
+            RunLoop.main.add(timer, forMode: .common)
+            rotationTickTimer = timer
+        } else {
+            stopRotationTicker()
+        }
+    }
+
+    private func stopRotationTicker() {
+        rotationTickTimer?.invalidate()
+        rotationTickTimer = nil
+    }
+
+    private func tickRotations() {
+        let now = Date()
+        for item in items where item.isEnabled && item.kind == .rotating {
+            guard let config = item.rotating else { continue }
+            let slots = config.enabledSlots
+            guard slots.count > 1 else { continue }
+            var state = rotatingStates[item.id] ?? RotatingRuntimeState(currentSlotIndex: 0, isPaused: false, lastAdvancedAt: now)
+            guard !state.isPaused else { continue }
+            // Never swap the visible slot while the user is interacting with its menu.
+            if let menu = statusItems[item.id]?.menu, openMenuIDs.contains(ObjectIdentifier(menu)) {
+                continue
+            }
+            guard now.timeIntervalSince(state.lastAdvancedAt) >= TimeInterval(config.rotationIntervalSeconds) else {
+                if rotatingStates[item.id] == nil {
+                    rotatingStates[item.id] = state
+                }
+                continue
+            }
+            let eligible = eligibleSlotIndices(for: slots, skipIdle: config.skipIdleSlots, now: now)
+            if let nextIndex = MenuBarActivitiesSupport.nextRotatingIndex(
+                current: state.currentSlotIndex,
+                slotCount: slots.count,
+                eligibleIndices: eligible
+            ) {
+                state.currentSlotIndex = nextIndex
+            }
+            state.lastAdvancedAt = now
+            rotatingStates[item.id] = state
+            if let statusItem = statusItems[item.id] {
+                updateButton(statusItem: statusItem, for: item)
+            }
         }
     }
 
@@ -1066,7 +1243,7 @@ final class MenuBarActivitiesService: NSObject, ObservableObject, NSMenuDelegate
         }
         timerStates[payload.itemID] = state
         refreshButton(for: payload.itemID)
-        syncTimerTicker(activeTimerItems: items.filter { $0.isEnabled && $0.kind == .timer })
+        syncTimerTicker(activeTimerItems: MenuBarActivitiesSupport.effectiveActiveLeafItems(from: items).filter { $0.kind == .timer })
     }
 
     @objc func pauseOrResumeTimerAction(_ sender: NSMenuItem) {
@@ -1080,7 +1257,7 @@ final class MenuBarActivitiesService: NSObject, ObservableObject, NSMenuDelegate
         }
         timerStates[itemID] = state
         refreshButton(for: itemID)
-        syncTimerTicker(activeTimerItems: items.filter { $0.isEnabled && $0.kind == .timer })
+        syncTimerTicker(activeTimerItems: MenuBarActivitiesSupport.effectiveActiveLeafItems(from: items).filter { $0.kind == .timer })
     }
 
     @objc func resetTimerAction(_ sender: NSMenuItem) {
@@ -1089,14 +1266,64 @@ final class MenuBarActivitiesService: NSObject, ObservableObject, NSMenuDelegate
         state.reset(now: Date())
         timerStates[itemID] = state
         refreshButton(for: itemID)
-        syncTimerTicker(activeTimerItems: items.filter { $0.isEnabled && $0.kind == .timer })
+        syncTimerTicker(activeTimerItems: MenuBarActivitiesSupport.effectiveActiveLeafItems(from: items).filter { $0.kind == .timer })
     }
 
     @objc func stopTimerAction(_ sender: NSMenuItem) {
         guard let itemID = sender.representedObject as? UUID else { return }
         timerStates[itemID]?.stop()
         refreshButton(for: itemID)
-        syncTimerTicker(activeTimerItems: items.filter { $0.isEnabled && $0.kind == .timer })
+        syncTimerTicker(activeTimerItems: MenuBarActivitiesSupport.effectiveActiveLeafItems(from: items).filter { $0.kind == .timer })
+    }
+
+    // Rotating loop actions
+    final class RotatingSwitchPayload {
+        let rotatingItemID: UUID
+        let targetIndex: Int
+
+        init(rotatingItemID: UUID, targetIndex: Int) {
+            self.rotatingItemID = rotatingItemID
+            self.targetIndex = targetIndex
+        }
+    }
+
+    @objc func advanceRotatingAction(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? UUID,
+              let item = items.first(where: { $0.id == id && $0.kind == .rotating }),
+              let config = item.rotating else { return }
+        let slots = config.enabledSlots
+        guard !slots.isEmpty else { return }
+        let now = Date()
+        var state = rotatingStates[id] ?? RotatingRuntimeState()
+        let eligible = eligibleSlotIndices(for: slots, skipIdle: config.skipIdleSlots, now: now)
+        if let next = MenuBarActivitiesSupport.nextRotatingIndex(
+            current: state.currentSlotIndex,
+            slotCount: slots.count,
+            eligibleIndices: eligible
+        ) {
+            state.currentSlotIndex = next
+        }
+        state.lastAdvancedAt = now
+        rotatingStates[id] = state
+        refreshButton(for: id)
+    }
+
+    @objc func togglePauseRotatingAction(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? UUID else { return }
+        var state = rotatingStates[id] ?? RotatingRuntimeState()
+        state.isPaused.toggle()
+        state.lastAdvancedAt = Date()
+        rotatingStates[id] = state
+        syncRotationTicker(activeRotatingItems: items.filter { $0.isEnabled && $0.kind == .rotating })
+    }
+
+    @objc func selectRotatingSlotAction(_ sender: NSMenuItem) {
+        guard let payload = sender.representedObject as? RotatingSwitchPayload else { return }
+        var state = rotatingStates[payload.rotatingItemID] ?? RotatingRuntimeState()
+        state.currentSlotIndex = payload.targetIndex
+        state.lastAdvancedAt = Date()
+        rotatingStates[payload.rotatingItemID] = state
+        refreshButton(for: payload.rotatingItemID)
     }
 
     @objc func openSettingsAction(_ sender: NSMenuItem) {

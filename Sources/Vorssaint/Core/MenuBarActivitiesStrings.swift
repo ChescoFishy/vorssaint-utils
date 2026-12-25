@@ -35,6 +35,8 @@ struct MenuBarActivitiesStrings {
     let kindWorldClockCaption: String
     let kindPeripheralBattery: String
     let kindPeripheralBatteryCaption: String
+    let kindRotating: String
+    let kindRotatingCaption: String
 
     // Editor shared
     let editorAddTitle: String
@@ -145,6 +147,20 @@ struct MenuBarActivitiesStrings {
     let peripheralFilterLabel: String
     let peripheralFilterPlaceholder: String
     let peripheralNoneConnected: String
+
+    // Rotating Activity
+    let rotatingIntervalLabel: String
+    let rotatingSkipIdleTitle: String
+    let rotatingLoopItemsTitle: String
+    let rotatingQuickAddTitle: String
+    let rotatingEmptySlotsHint: String
+    let rotatingNextItem: String
+    let rotatingPause: String
+    let rotatingResume: String
+    let rotatingSwitchTo: String
+    let rotatingShowingFormat: String
+    let rotatingSummaryFormat: String
+    let rotatingAddFolderSlot: String
 }
 
 extension FeatureStrings {
@@ -203,6 +219,8 @@ extension MenuBarActivitiesStrings {
         kindWorldClockCaption: "Keep another time zone visible in the menu bar",
         kindPeripheralBattery: "Peripheral Battery",
         kindPeripheralBatteryCaption: "Track AirPods, keyboard, mouse, and Bluetooth battery levels",
+        kindRotating: "Rotating Loop",
+        kindRotatingCaption: "Cycle automatically through a custom loop of activities in one menu bar slot",
         editorAddTitle: "Add Menu Bar Activity",
         editorEditTitle: "Edit Menu Bar Activity",
         previewLabel: "Menu bar preview",
@@ -296,7 +314,19 @@ extension MenuBarActivitiesStrings {
         worldClockCopyHint: "Click any clock to copy",
         peripheralFilterLabel: "Device filter (optional)",
         peripheralFilterPlaceholder: "e.g. AirPods (empty = lowest battery)",
-        peripheralNoneConnected: "No battery peripherals detected"
+        peripheralNoneConnected: "No battery peripherals detected",
+        rotatingIntervalLabel: "Rotate every",
+        rotatingSkipIdleTitle: "Skip idle or empty widgets",
+        rotatingLoopItemsTitle: "Activities in loop",
+        rotatingQuickAddTitle: "Add to loop",
+        rotatingEmptySlotsHint: "Select at least one activity to rotate through.",
+        rotatingNextItem: "Next in Loop",
+        rotatingPause: "Pause Rotation",
+        rotatingResume: "Resume Rotation",
+        rotatingSwitchTo: "Switch to",
+        rotatingShowingFormat: "Showing %1$d of %2$d · %3$@",
+        rotatingSummaryFormat: "%1$d items · every %2$ds",
+        rotatingAddFolderSlot: "Add Folder…"
     )
 
     static let es = MenuBarActivitiesStrings(
@@ -329,6 +359,8 @@ extension MenuBarActivitiesStrings {
         kindWorldClockCaption: "Muestra otra zona horaria siempre visible en la barra de menús",
         kindPeripheralBattery: "Batería de periféricos",
         kindPeripheralBatteryCaption: "Muestra la batería de AirPods, teclado, mouse y dispositivos Bluetooth",
+        kindRotating: "Actividad rotativa",
+        kindRotatingCaption: "Alterna automáticamente entre varios widgets en un solo espacio de la barra",
         editorAddTitle: "Agregar actividad a la barra de menús",
         editorEditTitle: "Editar actividad de la barra de menús",
         previewLabel: "Vista previa en la barra de menús",
@@ -422,7 +454,19 @@ extension MenuBarActivitiesStrings {
         worldClockCopyHint: "Haz clic en un reloj para copiar",
         peripheralFilterLabel: "Filtrar dispositivo (opcional)",
         peripheralFilterPlaceholder: "ej. AirPods (vacío = menor batería)",
-        peripheralNoneConnected: "No se detectaron periféricos con batería"
+        peripheralNoneConnected: "No se detectaron periféricos con batería",
+        rotatingIntervalLabel: "Rotar cada",
+        rotatingSkipIdleTitle: "Omitir widgets inactivos o vacíos",
+        rotatingLoopItemsTitle: "Actividades en el bucle",
+        rotatingQuickAddTitle: "Agregar al bucle",
+        rotatingEmptySlotsHint: "Selecciona al menos una actividad para rotar.",
+        rotatingNextItem: "Siguiente en el bucle",
+        rotatingPause: "Pausar rotación",
+        rotatingResume: "Reanudar rotación",
+        rotatingSwitchTo: "Cambiar a",
+        rotatingShowingFormat: "Mostrando %1$d de %2$d · %3$@",
+        rotatingSummaryFormat: "%1$d ítems · cada %2$ds",
+        rotatingAddFolderSlot: "Agregar carpeta…"
     )
 
     static let nl = enUS.localized(
@@ -673,6 +717,8 @@ extension MenuBarActivitiesStrings {
             kindWorldClockCaption: kindWorldClockCaption,
             kindPeripheralBattery: kindPeripheralBattery,
             kindPeripheralBatteryCaption: kindPeripheralBatteryCaption,
+            kindRotating: kindRotating,
+            kindRotatingCaption: kindRotatingCaption,
             editorAddTitle: editorAddTitle,
             editorEditTitle: editorEditTitle,
             previewLabel: previewLabel,
@@ -766,7 +812,19 @@ extension MenuBarActivitiesStrings {
             worldClockCopyHint: worldClockCopyHint,
             peripheralFilterLabel: peripheralFilterLabel,
             peripheralFilterPlaceholder: peripheralFilterPlaceholder,
-            peripheralNoneConnected: peripheralNoneConnected
+            peripheralNoneConnected: peripheralNoneConnected,
+            rotatingIntervalLabel: rotatingIntervalLabel,
+            rotatingSkipIdleTitle: rotatingSkipIdleTitle,
+            rotatingLoopItemsTitle: rotatingLoopItemsTitle,
+            rotatingQuickAddTitle: rotatingQuickAddTitle,
+            rotatingEmptySlotsHint: rotatingEmptySlotsHint,
+            rotatingNextItem: rotatingNextItem,
+            rotatingPause: rotatingPause,
+            rotatingResume: rotatingResume,
+            rotatingSwitchTo: rotatingSwitchTo,
+            rotatingShowingFormat: rotatingShowingFormat,
+            rotatingSummaryFormat: rotatingSummaryFormat,
+            rotatingAddFolderSlot: rotatingAddFolderSlot
         )
     }
 }

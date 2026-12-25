@@ -23,31 +23,40 @@ extension MenuBarActivitiesService {
 
         case .activity(let id):
             guard let item = items.first(where: { $0.id == id }) else { return }
-            switch item.kind {
-            case .finderFolder:
-                let config = item.folder ?? MenuBarFolderConfig()
-                let canonical = config.url.resolvingSymlinksInPath().standardizedFileURL.path
-                populateFolderMenu(
-                    menu,
-                    url: config.url,
-                    depth: 0,
-                    visitedCanonicalPaths: [canonical],
-                    config: config,
-                    strings: strings
-                )
-            case .aiAgents:
-                populateAIAgentsMenu(menu, item: item, strings: strings)
-            case .calendarEvent:
-                populateCalendarMenu(menu, item: item, strings: strings)
-            case .timer:
-                populateTimerMenu(menu, item: item, strings: strings)
-            case .listeningPorts:
-                populatePortsMenu(menu, item: item, strings: strings)
-            case .worldClock:
-                populateWorldClockMenu(menu, item: item, strings: strings)
-            case .peripheralBattery:
-                populatePeripheralBatteryMenu(menu, item: item, strings: strings)
-            }
+            populateActivityMenu(menu, item: item, includeFooter: true, strings: strings)
+        }
+    }
+
+    private func populateActivityMenu(_ menu: NSMenu,
+                                      item: MenuBarActivityItem,
+                                      includeFooter: Bool,
+                                      strings: MenuBarActivitiesStrings) {
+        switch item.kind {
+        case .finderFolder:
+            let config = item.folder ?? MenuBarFolderConfig()
+            let canonical = config.url.resolvingSymlinksInPath().standardizedFileURL.path
+            populateFolderMenu(
+                menu,
+                url: config.url,
+                depth: includeFooter ? 0 : 1,
+                visitedCanonicalPaths: [canonical],
+                config: config,
+                strings: strings
+            )
+        case .aiAgents:
+            populateAIAgentsMenu(menu, item: item, includeFooter: includeFooter, strings: strings)
+        case .calendarEvent:
+            populateCalendarMenu(menu, item: item, includeFooter: includeFooter, strings: strings)
+        case .timer:
+            populateTimerMenu(menu, item: item, includeFooter: includeFooter, strings: strings)
+        case .listeningPorts:
+            populatePortsMenu(menu, item: item, includeFooter: includeFooter, strings: strings)
+        case .worldClock:
+            populateWorldClockMenu(menu, item: item, includeFooter: includeFooter, strings: strings)
+        case .peripheralBattery:
+            populatePeripheralBatteryMenu(menu, item: item, includeFooter: includeFooter, strings: strings)
+        case .rotating:
+            populateRotatingMenu(menu, item: item, strings: strings)
         }
     }
 
@@ -173,6 +182,7 @@ extension MenuBarActivitiesService {
 
     private func populateAIAgentsMenu(_ menu: NSMenu,
                                       item: MenuBarActivityItem,
+                                      includeFooter: Bool,
                                       strings: MenuBarActivitiesStrings) {
         let config = item.aiAgents ?? MenuBarAIAgentsConfig()
         let now = Date()
@@ -234,7 +244,7 @@ extension MenuBarActivitiesService {
         refresh.image = Self.menuSymbolImage(named: "arrow.clockwise")
         menu.addItem(refresh)
 
-        addConfigureFooter(to: menu, strings: strings)
+        if includeFooter { addConfigureFooter(to: menu, strings: strings) }
     }
 
     private func formatAgentWindowLine(label: String,
@@ -256,6 +266,7 @@ extension MenuBarActivitiesService {
 
     private func populateCalendarMenu(_ menu: NSMenu,
                                       item: MenuBarActivityItem,
+                                      includeFooter: Bool,
                                       strings: MenuBarActivitiesStrings) {
         let config = item.calendar ?? MenuBarCalendarConfig()
         let now = Date()
@@ -270,7 +281,7 @@ extension MenuBarActivitiesService {
             grant.target = self
             grant.image = Self.menuSymbolImage(named: "calendar.badge.plus")
             menu.addItem(grant)
-            addConfigureFooter(to: menu, strings: strings)
+            if includeFooter { addConfigureFooter(to: menu, strings: strings) }
             return
         }
 
@@ -349,13 +360,14 @@ extension MenuBarActivitiesService {
         refresh.image = Self.menuSymbolImage(named: "arrow.clockwise")
         menu.addItem(refresh)
 
-        addConfigureFooter(to: menu, strings: strings)
+        if includeFooter { addConfigureFooter(to: menu, strings: strings) }
     }
 
     // MARK: - 4. Timer / Pomodoro
 
     private func populateTimerMenu(_ menu: NSMenu,
                                    item: MenuBarActivityItem,
+                                   includeFooter: Bool,
                                    strings: MenuBarActivitiesStrings) {
         let config = item.timer ?? MenuBarTimerConfig()
         let state = timerStates[item.id] ?? MenuBarActivityTimerState()
@@ -463,13 +475,14 @@ extension MenuBarActivitiesService {
         stopwatchItem.image = Self.menuSymbolImage(named: "stopwatch")
         menu.addItem(stopwatchItem)
 
-        addConfigureFooter(to: menu, strings: strings)
+        if includeFooter { addConfigureFooter(to: menu, strings: strings) }
     }
 
     // MARK: - 5. Listening Ports
 
     private func populatePortsMenu(_ menu: NSMenu,
                                    item: MenuBarActivityItem,
+                                   includeFooter: Bool,
                                    strings: MenuBarActivitiesStrings) {
         let config = item.ports ?? MenuBarPortsConfig()
         let summary = MenuBarActivitiesSupport.summarizePorts(entries: listeningPorts, config: config)
@@ -548,13 +561,14 @@ extension MenuBarActivitiesService {
         refresh.image = Self.menuSymbolImage(named: "arrow.clockwise")
         menu.addItem(refresh)
 
-        addConfigureFooter(to: menu, strings: strings)
+        if includeFooter { addConfigureFooter(to: menu, strings: strings) }
     }
 
     // MARK: - 6. World Clock
 
     private func populateWorldClockMenu(_ menu: NSMenu,
                                         item: MenuBarActivityItem,
+                                        includeFooter: Bool,
                                         strings: MenuBarActivitiesStrings) {
         let config = item.worldClock ?? MenuBarWorldClockConfig()
         let now = Date()
@@ -596,13 +610,14 @@ extension MenuBarActivitiesService {
 
         menu.addItem(.separator())
         menu.addItem(disabledInfoItem(strings.worldClockCopyHint))
-        addConfigureFooter(to: menu, strings: strings)
+        if includeFooter { addConfigureFooter(to: menu, strings: strings) }
     }
 
     // MARK: - 7. Peripheral Battery
 
     private func populatePeripheralBatteryMenu(_ menu: NSMenu,
                                                item: MenuBarActivityItem,
+                                               includeFooter: Bool,
                                                strings: MenuBarActivitiesStrings) {
         let config = item.peripheralBattery ?? MenuBarPeripheralBatteryConfig()
         let summary = MenuBarActivitiesSupport.summarizePeripheralBattery(
@@ -635,7 +650,88 @@ extension MenuBarActivitiesService {
         refresh.image = Self.menuSymbolImage(named: "arrow.clockwise")
         menu.addItem(refresh)
 
+        if includeFooter { addConfigureFooter(to: menu, strings: strings) }
+    }
+
+    // MARK: - 8. Rotating Loop
+
+    private func populateRotatingMenu(_ menu: NSMenu,
+                                      item: MenuBarActivityItem,
+                                      strings: MenuBarActivitiesStrings) {
+        let now = Date()
+        let slots = item.rotating?.enabledSlots ?? []
+        let state = rotatingStates[item.id] ?? RotatingRuntimeState()
+
+        if let resolved = activeRotatingSlot(for: item, now: now) {
+            let slotName = slotDisplayName(resolved.slot, strings: strings)
+            let header = String(format: strings.rotatingShowingFormat, resolved.index + 1, resolved.totalCount, slotName)
+            menu.addItem(disabledHeaderItem(header, symbol: "arrow.triangle.2.circlepath"))
+
+            if slots.count > 1 {
+                let nextItem = NSMenuItem(
+                    title: strings.rotatingNextItem,
+                    action: #selector(advanceRotatingAction(_:)),
+                    keyEquivalent: ""
+                )
+                nextItem.target = self
+                nextItem.representedObject = item.id
+                nextItem.image = Self.menuSymbolImage(named: "forward.fill")
+                menu.addItem(nextItem)
+
+                let pauseItem = NSMenuItem(
+                    title: state.isPaused ? strings.rotatingResume : strings.rotatingPause,
+                    action: #selector(togglePauseRotatingAction(_:)),
+                    keyEquivalent: ""
+                )
+                pauseItem.target = self
+                pauseItem.representedObject = item.id
+                pauseItem.image = Self.menuSymbolImage(named: state.isPaused ? "play.fill" : "pause.fill")
+                menu.addItem(pauseItem)
+
+                let switchMenu = NSMenu(title: strings.rotatingSwitchTo)
+                switchMenu.autoenablesItems = false
+                for (index, slot) in slots.enumerated() {
+                    let choice = NSMenuItem(
+                        title: slotDisplayName(slot, strings: strings),
+                        action: #selector(selectRotatingSlotAction(_:)),
+                        keyEquivalent: ""
+                    )
+                    choice.target = self
+                    choice.representedObject = RotatingSwitchPayload(rotatingItemID: item.id, targetIndex: index)
+                    choice.image = Self.menuSymbolImage(named: slot.effectiveSymbolName)
+                    choice.state = index == resolved.index ? .on : .off
+                    switchMenu.addItem(choice)
+                }
+                let switchParent = NSMenuItem(title: strings.rotatingSwitchTo, action: nil, keyEquivalent: "")
+                switchParent.image = Self.menuSymbolImage(named: "list.bullet")
+                switchParent.submenu = switchMenu
+                menu.addItem(switchParent)
+            }
+
+            menu.addItem(.separator())
+            populateActivityMenu(menu, item: resolved.slot, includeFooter: false, strings: strings)
+        } else {
+            menu.addItem(disabledInfoItem(strings.rotatingEmptySlotsHint))
+        }
+
         addConfigureFooter(to: menu, strings: strings)
+    }
+
+    private func slotDisplayName(_ slot: MenuBarActivityItem, strings: MenuBarActivitiesStrings) -> String {
+        let custom = MenuBarActivitiesSupport.sanitizedLabel(slot.label)
+        if !custom.isEmpty { return custom }
+        switch slot.kind {
+        case .finderFolder: return slot.folder?.folderName ?? strings.kindFinderFolder
+        case .aiAgents: return strings.kindAIAgents
+        case .calendarEvent: return strings.kindCalendar
+        case .timer: return strings.kindTimer
+        case .listeningPorts: return strings.kindListeningPorts
+        case .worldClock:
+            let tz = slot.worldClock?.timeZoneIdentifier ?? "UTC"
+            return MenuBarActivitiesSupport.curatedWorldClockTimeZones.first(where: { $0.id == tz })?.name ?? tz
+        case .peripheralBattery: return strings.kindPeripheralBattery
+        case .rotating: return strings.kindRotating
+        }
     }
 
     // MARK: - Shared Menu Helpers
