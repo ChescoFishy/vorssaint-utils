@@ -13,6 +13,7 @@ struct MenuBarActivityEditorSheet: View {
     let cancel: () -> Void
 
     @ObservedObject private var permissions = Permissions.shared
+    @AppStorage(DefaultsKey.menuBarActivitiesLiquidGlass) private var liquidGlass = true
     @State private var customSymbolDraft = ""
     @State private var editingSlot: MenuBarActivityItem?
     @State private var isCreatingSlot = false
@@ -534,6 +535,20 @@ struct MenuBarActivityEditorSheet: View {
                 .fixedSize()
             }
 
+            HStack {
+                Text(strings.rotatingAnimationLabel)
+                Spacer()
+                Picker(strings.rotatingAnimationLabel, selection: binding.transitionAnimation) {
+                    Text(strings.rotatingAnimSlideUp).tag(MenuBarRotationAnimation.slideUp)
+                    Text(strings.rotatingAnimCrossfade).tag(MenuBarRotationAnimation.crossfade)
+                    Text(strings.rotatingAnimSlideLeft).tag(MenuBarRotationAnimation.slideLeft)
+                    Text(strings.rotatingAnimNone).tag(MenuBarRotationAnimation.none)
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .fixedSize()
+            }
+
             Toggle(strings.rotatingSkipIdleTitle, isOn: binding.skipIdleSlots)
 
             Divider()
@@ -559,13 +574,11 @@ struct MenuBarActivityEditorSheet: View {
                             }
                             .padding(.horizontal, 9)
                             .padding(.vertical, 5)
-                            .background(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .fill(alreadyInLoop ? Color.accentColor.opacity(0.12) : Color.secondary.opacity(0.08))
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .strokeBorder(alreadyInLoop ? Color.accentColor.opacity(0.5) : Color.secondary.opacity(0.14), lineWidth: 1)
+                            .menuBarActivityGlassSurface(
+                                enabled: liquidGlass,
+                                cornerRadius: 7,
+                                interactive: true,
+                                selected: alreadyInLoop
                             )
                         }
                         .buttonStyle(.plain)

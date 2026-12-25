@@ -608,7 +608,7 @@ enum SettingsDirectory {
                                                  FeatureStrings.menuBarActivities(language).kindWorldClock,
                                                  FeatureStrings.menuBarActivities(language).kindPeripheralBattery,
                                                  FeatureStrings.menuBarActivities(language).kindRotating,
-                                                 "finder", "folder", "folders", "widgets", "menu bar", "agents", "claude", "codex", "pomodoro", "world clock", "rotating", "loop"]),
+                                                 "finder", "folder", "folders", "widgets", "menu bar", "agents", "claude", "codex", "pomodoro", "world clock", "rotating", "loop"] + liquidGlass),
                 SettingsDirectoryItem(page: .quickTools, title: s.quickToolsTab, icon: "wand.and.rays",
                                        featureKeywords: [
                                         (.quickLauncher, [s.launcherName]),

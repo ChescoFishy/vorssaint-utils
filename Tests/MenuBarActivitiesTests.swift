@@ -29,6 +29,13 @@ enum MenuBarActivitiesTests {
                      "pinned local folder paths in Menu Bar Activities never travel in portable backups")
         suite.expect(exportKeys.contains(DefaultsKey.menuBarActivitiesEnabled),
                      "Menu Bar Activities enable switch travels in settings backups")
+        suite.expect(exportKeys.contains(DefaultsKey.menuBarActivitiesLiquidGlass),
+                     "Menu Bar Activities Liquid Glass option travels in settings backups")
+        suite.expect((Defaults.registeredDefaults[DefaultsKey.menuBarActivitiesLiquidGlass] as? Bool) == true,
+                     "Menu Bar Activities Liquid Glass defaults to on")
+        suite.expect(!MenuBarActivitiesSupport.usesLiquidGlass(enabled: false, reduceTransparency: false)
+                     && !MenuBarActivitiesSupport.usesLiquidGlass(enabled: true, reduceTransparency: true),
+                     "Liquid Glass stays off when disabled or when Reduce Transparency is active")
 
         let folderItem = MenuBarActivityItem(kind: .finderFolder, folder: MenuBarFolderConfig(path: "/tmp"))
         let calendarItem = MenuBarActivityItem(kind: .calendarEvent)
@@ -394,5 +401,49 @@ enum MenuBarActivitiesTests {
                      "resolvedRotatingIndex snaps to the first eligible slot when current slot becomes idle")
         suite.expect(MenuBarActivitiesSupport.resolvedRotatingIndex(current: 2, slotCount: 4, eligibleIndices: [0, 2]) == 2,
                      "resolvedRotatingIndex preserves current slot while still eligible")
+
+        // Rotation animation encoding + backward-compatible default
+        let animatedRotating = MenuBarActivityItem(
+            kind: .rotating,
+            rotating: MenuBarRotatingConfig(
+                rotationIntervalSeconds: 5,
+                skipIdleSlots: true,
+                transitionAnimation: .crossfade,
+                slots: [rotatingAgentsSlot, rotatingClockSlot]
+            )
+        )
+        let decodedAnimated = MenuBarActivitiesSupport.decode(MenuBarActivitiesSupport.encode([animatedRotating]))
+        suite.expect(decodedAnimated.first?.rotating?.transitionAnimation == .crossfade,
+                     "Rotating activity preserves its selected switch animation across encode/decode")
+
+        let legacyRotatingJSON = #"{"rotationIntervalSeconds":10,"skipIdleSlots":false,"slots":[]}"#
+        let decodedLegacyConfig = try? JSONDecoder().decode(MenuBarRotatingConfig.self, from: Data(legacyRotatingJSON.utf8))
+        suite.expect(decodedLegacyConfig?.transitionAnimation == .slideUp,
+                     "legacy Rotating configs without transitionAnimation default to slideUp")
+
+        // Consistent fixed status item length across all activities and rotating loops
+        let measure: (String, Bool) -> CGFloat = { text, _ in CGFloat(text.count) * 7.0 }
+        let iconFolder = MenuBarActivityItem(kind: .finderFolder, displayStyle: .icon, folder: MenuBarFolderConfig(path: "/tmp"))
+        let iconBattery = MenuBarActivityItem(kind: .peripheralBattery, displayStyle: .icon)
+        suite.expect(MenuBarActivitiesSupport.fixedStatusItemLength(for: iconFolder, measureText: measure)
+                     == MenuBarActivitiesSupport.iconOnlyStatusLength
+                     && MenuBarActivitiesSupport.fixedStatusItemLength(for: iconBattery, measureText: measure)
+                     == MenuBarActivitiesSupport.iconOnlyStatusLength,
+                     "all icon-only activities share the exact same consistent menu bar width")
+
+        let agentsLen = MenuBarActivitiesSupport.fixedStatusItemLength(for: rotatingAgentsSlot, measureText: measure)
+        let clockLen = MenuBarActivitiesSupport.fixedStatusItemLength(for: rotatingClockSlot, measureText: measure)
+        let batterySlot = MenuBarActivityItem(kind: .peripheralBattery)
+        let batteryLen = MenuBarActivitiesSupport.fixedStatusItemLength(for: batterySlot, measureText: measure)
+        let loopItem = MenuBarActivityItem(
+            kind: .rotating,
+            displayStyle: .iconAndText,
+            rotating: MenuBarRotatingConfig(slots: [batterySlot, rotatingClockSlot, rotatingAgentsSlot])
+        )
+        let loopLen = MenuBarActivitiesSupport.fixedStatusItemLength(for: loopItem, measureText: measure)
+        suite.expect(loopLen == max(agentsLen, max(clockLen, batteryLen))
+                     && loopLen >= MenuBarActivitiesSupport.minimumTextStatusLength
+                     && loopLen <= MenuBarActivitiesSupport.maximumStatusLength,
+                     "Rotating Loop locks to the widest enabled slot so cycling never shifts neighboring menu bar icons")
     }
 }

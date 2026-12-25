@@ -9,6 +9,8 @@ struct MenuBarActivitiesStrings {
     let hubDescription: String
     let enableTitle: String
     let enableCaption: String
+    let liquidGlassTitle: String
+    let liquidGlassCaption: String
     let activitiesSectionTitle: String
     let addActivity: String
     let emptyTitle: String
@@ -150,6 +152,11 @@ struct MenuBarActivitiesStrings {
 
     // Rotating Activity
     let rotatingIntervalLabel: String
+    let rotatingAnimationLabel: String
+    let rotatingAnimSlideUp: String
+    let rotatingAnimCrossfade: String
+    let rotatingAnimSlideLeft: String
+    let rotatingAnimNone: String
     let rotatingSkipIdleTitle: String
     let rotatingLoopItemsTitle: String
     let rotatingQuickAddTitle: String
@@ -195,6 +202,8 @@ extension MenuBarActivitiesStrings {
         hubDescription: "Pin live status widgets (AI agents, calendar, timers, ports, world clock, peripherals) and Finder folders to the menu bar",
         enableTitle: "Show activities in the menu bar",
         enableCaption: "Each enabled activity appears as its own menu bar item that you can reorder with Command-drag.",
+        liquidGlassTitle: "Liquid Glass",
+        liquidGlassCaption: "Use macOS Liquid Glass surfaces and translucent controls in activity menus and previews.",
         activitiesSectionTitle: "Menu bar items",
         addActivity: "Add activity",
         emptyTitle: "No activities added yet",
@@ -316,6 +325,11 @@ extension MenuBarActivitiesStrings {
         peripheralFilterPlaceholder: "e.g. AirPods (empty = lowest battery)",
         peripheralNoneConnected: "No battery peripherals detected",
         rotatingIntervalLabel: "Rotate every",
+        rotatingAnimationLabel: "Switch animation",
+        rotatingAnimSlideUp: "Slide up",
+        rotatingAnimCrossfade: "Crossfade",
+        rotatingAnimSlideLeft: "Slide left",
+        rotatingAnimNone: "None",
         rotatingSkipIdleTitle: "Skip idle or empty widgets",
         rotatingLoopItemsTitle: "Activities in loop",
         rotatingQuickAddTitle: "Add to loop",
@@ -335,6 +349,8 @@ extension MenuBarActivitiesStrings {
         hubDescription: "Fija widgets en vivo (agentes de IA, calendario, temporizador, puertos, reloj mundial, periféricos) y carpetas de Finder en la barra de menús",
         enableTitle: "Mostrar actividades en la barra de menús",
         enableCaption: "Cada actividad activada aparece como un ítem propio que puedes reordenar arrastrando con ⌘.",
+        liquidGlassTitle: "Liquid Glass",
+        liquidGlassCaption: "Usa superficies Liquid Glass y controles translúcidos de macOS en los menús y vistas previas.",
         activitiesSectionTitle: "Elementos en la barra de menús",
         addActivity: "Agregar actividad",
         emptyTitle: "Todavía no hay actividades",
@@ -456,6 +472,11 @@ extension MenuBarActivitiesStrings {
         peripheralFilterPlaceholder: "ej. AirPods (vacío = menor batería)",
         peripheralNoneConnected: "No se detectaron periféricos con batería",
         rotatingIntervalLabel: "Rotar cada",
+        rotatingAnimationLabel: "Animación de cambio",
+        rotatingAnimSlideUp: "Deslizar arriba",
+        rotatingAnimCrossfade: "Fundido",
+        rotatingAnimSlideLeft: "Deslizar izquierda",
+        rotatingAnimNone: "Sin animación",
         rotatingSkipIdleTitle: "Omitir widgets inactivos o vacíos",
         rotatingLoopItemsTitle: "Actividades en el bucle",
         rotatingQuickAddTitle: "Agregar al bucle",
@@ -693,6 +714,8 @@ extension MenuBarActivitiesStrings {
             hubDescription: hubDescription,
             enableTitle: enableTitle,
             enableCaption: enableCaption,
+            liquidGlassTitle: liquidGlassTitle,
+            liquidGlassCaption: liquidGlassCaption,
             activitiesSectionTitle: activitiesSectionTitle,
             addActivity: addActivity,
             emptyTitle: emptyTitle,
@@ -814,6 +837,11 @@ extension MenuBarActivitiesStrings {
             peripheralFilterPlaceholder: peripheralFilterPlaceholder,
             peripheralNoneConnected: peripheralNoneConnected,
             rotatingIntervalLabel: rotatingIntervalLabel,
+            rotatingAnimationLabel: rotatingAnimationLabel,
+            rotatingAnimSlideUp: rotatingAnimSlideUp,
+            rotatingAnimCrossfade: rotatingAnimCrossfade,
+            rotatingAnimSlideLeft: rotatingAnimSlideLeft,
+            rotatingAnimNone: rotatingAnimNone,
             rotatingSkipIdleTitle: rotatingSkipIdleTitle,
             rotatingLoopItemsTitle: rotatingLoopItemsTitle,
             rotatingQuickAddTitle: rotatingQuickAddTitle,

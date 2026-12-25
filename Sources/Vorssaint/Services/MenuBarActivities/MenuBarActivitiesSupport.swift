@@ -116,6 +116,20 @@ enum MenuBarAgentLimitFocus: String, Codable, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+/// Visual transition played when a Rotating Loop switches to the next activity.
+enum MenuBarRotationAnimation: String, Codable, CaseIterable, Identifiable {
+    case slideUp
+    case crossfade
+    case slideLeft
+    case none
+
+    var id: String { rawValue }
+
+    static func sanitized(_ rawValue: String?) -> Self {
+        rawValue.flatMap(Self.init(rawValue:)) ?? .slideUp
+    }
+}
+
 // MARK: - Per-widget configuration structs
 
 struct MenuBarFolderConfig: Codable, Equatable {
@@ -244,14 +258,38 @@ struct MenuBarPeripheralBatteryConfig: Codable, Equatable {
 struct MenuBarRotatingConfig: Codable, Equatable {
     var rotationIntervalSeconds: Int
     var skipIdleSlots: Bool
+    var transitionAnimation: MenuBarRotationAnimation
     var slots: [MenuBarActivityItem]
+
+    enum CodingKeys: String, CodingKey {
+        case rotationIntervalSeconds
+        case skipIdleSlots
+        case transitionAnimation
+        case slots
+    }
 
     init(rotationIntervalSeconds: Int = 5,
          skipIdleSlots: Bool = true,
+         transitionAnimation: MenuBarRotationAnimation = .slideUp,
          slots: [MenuBarActivityItem] = MenuBarActivitiesSupport.defaultRotatingSlots()) {
         self.rotationIntervalSeconds = MenuBarActivitiesSupport.sanitizedRotationInterval(rotationIntervalSeconds)
         self.skipIdleSlots = skipIdleSlots
+        self.transitionAnimation = transitionAnimation
         self.slots = MenuBarActivitiesSupport.sanitizedRotatingSlots(slots)
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let interval = try container.decodeIfPresent(Int.self, forKey: .rotationIntervalSeconds) ?? 5
+        let skipIdle = try container.decodeIfPresent(Bool.self, forKey: .skipIdleSlots) ?? true
+        let animation = try container.decodeIfPresent(MenuBarRotationAnimation.self, forKey: .transitionAnimation) ?? .slideUp
+        let decodedSlots = try container.decodeIfPresent([MenuBarActivityItem].self, forKey: .slots) ?? []
+        self.init(
+            rotationIntervalSeconds: interval,
+            skipIdleSlots: skipIdle,
+            transitionAnimation: animation,
+            slots: decodedSlots
+        )
     }
 
     var enabledSlots: [MenuBarActivityItem] {
@@ -692,6 +730,7 @@ enum MenuBarActivitiesSupport {
                 MenuBarRotatingConfig(
                     rotationIntervalSeconds: $0.rotationIntervalSeconds,
                     skipIdleSlots: $0.skipIdleSlots,
+                    transitionAnimation: $0.transitionAnimation,
                     slots: $0.slots
                 )
             }
@@ -764,6 +803,136 @@ enum MenuBarActivitiesSupport {
         return candidates.first
     }
 
+    // MARK: - Consistent Fixed Menu Bar Length
+
+    static let iconOnlyStatusLength: CGFloat = 28
+    static let minimumTextStatusLength: CGFloat = 40
+    static let maximumStatusLength: CGFloat = 176
+    static let statusIconFootprint: CGFloat = 19
+    static let statusHorizontalPadding: CGFloat = 14
+
+    /// Worst-case representative string for a leaf activity so its status item
+    /// keeps a rock-solid constant width across live updates and rotations.
+    static func referenceStatusText(for item: MenuBarActivityItem,
+                                    effectiveStyle: MenuBarActivityDisplayStyle,
+                                    portsCountFormat: String = "%d ports") -> String {
+        let customLabel = sanitizedLabel(item.label)
+        switch item.kind {
+        case .finderFolder:
+            return item.effectiveLabel
+        case .aiAgents:
+            let metric = (item.aiAgents ?? MenuBarAIAgentsConfig()).metric
+            let sample: String
+            switch metric {
+            case .limitAndReset: sample = "100% · 23h 59m"
+            case .limitPercent: sample = "100%"
+            case .resetCountdown: sample = "23h 59m"
+            case .todayCost: sample = "$999.99"
+            case .todayTokens: sample = "999.9M"
+            }
+            return customLabel.isEmpty ? sample : "\(customLabel) \(sample)"
+        case .calendarEvent:
+            let cfg = item.calendar ?? MenuBarCalendarConfig()
+            let titleSample = String(repeating: "n", count: cfg.maxTitleLength)
+            let sample = "\(titleSample) · 59m"
+            return customLabel.isEmpty ? sample : "\(customLabel) · \(sample)"
+        case .timer:
+            let cfg = item.timer ?? MenuBarTimerConfig()
+            let clockSample = cfg.pomodoroMinutes >= 60 ? "1:00:00" : "00:00"
+            return customLabel.isEmpty ? clockSample : "\(customLabel) \(clockSample)"
+        case .listeningPorts:
+            let sample: String
+            if !customLabel.isEmpty {
+                sample = "\(customLabel) 99"
+            } else if effectiveStyle == .text {
+                sample = String(format: portsCountFormat, 99)
+            } else {
+                sample = "99"
+            }
+            return sample
+        case .worldClock:
+            let cfg = item.worldClock ?? MenuBarWorldClockConfig()
+            let timeSample: String
+            if cfg.use24Hour {
+                timeSample = cfg.showSeconds ? "23:59:59" : "23:59"
+            } else {
+                timeSample = cfg.showSeconds ? "12:59:59 PM" : "12:59 PM"
+            }
+            let prefix = !customLabel.isEmpty ? customLabel : shortTimeZoneLabel(for: cfg.timeZoneIdentifier)
+            return cfg.showZoneCode ? "\(prefix) \(timeSample)" : timeSample
+        case .peripheralBattery:
+            return customLabel.isEmpty ? "100%" : "\(customLabel) 100%"
+        case .rotating:
+            return customLabel
+        }
+    }
+
+    static func usesMonospacedDigits(for kind: MenuBarActivityKind) -> Bool {
+        kind != .finderFolder
+    }
+
+    /// Computes a deterministic fixed NSStatusItem length for any activity.
+    /// Rotating activities lock to the widest enabled slot in their loop so
+    /// switching slots never shifts neighboring menu bar icons.
+    static func fixedStatusItemLength(for item: MenuBarActivityItem,
+                                      portsCountFormat: String = "%d ports",
+                                      measureText: (String, Bool) -> CGFloat) -> CGFloat {
+        if item.displayStyle == .icon {
+            return iconOnlyStatusLength
+        }
+
+        if item.kind == .rotating {
+            let slots = item.rotating?.enabledSlots ?? []
+            guard !slots.isEmpty else {
+                return iconOnlyStatusLength
+            }
+            let parentPrefix = sanitizedLabel(item.label)
+            let widest = slots.map { slot -> CGFloat in
+                let rawRef = referenceStatusText(
+                    for: slot,
+                    effectiveStyle: item.displayStyle,
+                    portsCountFormat: portsCountFormat
+                )
+                let combined: String
+                if parentPrefix.isEmpty {
+                    combined = rawRef
+                } else {
+                    combined = rawRef.isEmpty ? parentPrefix : "\(parentPrefix) · \(rawRef)"
+                }
+                return measuredLength(
+                    text: combined,
+                    style: item.displayStyle,
+                    monospacedDigits: usesMonospacedDigits(for: slot.kind),
+                    measureText: measureText
+                )
+            }.max() ?? minimumTextStatusLength
+            return widest
+        }
+
+        let ref = referenceStatusText(
+            for: item,
+            effectiveStyle: item.displayStyle,
+            portsCountFormat: portsCountFormat
+        )
+        return measuredLength(
+            text: ref,
+            style: item.displayStyle,
+            monospacedDigits: usesMonospacedDigits(for: item.kind),
+            measureText: measureText
+        )
+    }
+
+    private static func measuredLength(text: String,
+                                       style: MenuBarActivityDisplayStyle,
+                                       monospacedDigits: Bool,
+                                       measureText: (String, Bool) -> CGFloat) -> CGFloat {
+        guard !text.isEmpty else { return iconOnlyStatusLength }
+        let textWidth = measureText(text, monospacedDigits)
+        let iconSpace: CGFloat = style == .iconAndText ? statusIconFootprint : 0
+        let total = ceil(textWidth + iconSpace + statusHorizontalPadding)
+        return min(maximumStatusLength, max(minimumTextStatusLength, total))
+    }
+
     static func reordered(_ items: [MenuBarActivityItem], moving source: UUID, to target: UUID) -> [MenuBarActivityItem] {
         guard source != target,
               let fromIndex = items.firstIndex(where: { $0.id == source }),
@@ -787,6 +956,17 @@ enum MenuBarActivitiesSupport {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard singleLine.count > maximumLabelLength else { return singleLine }
         return String(singleLine.prefix(maximumLabelLength))
+    }
+
+    /// Whether Menu Bar Activities should draw macOS 26 Liquid Glass chrome.
+    /// Defaults to on when available and always defers to Reduce Transparency.
+    static func usesLiquidGlass(enabled: Bool, reduceTransparency: Bool) -> Bool {
+#if compiler(>=6.2)
+        if #available(macOS 26.0, *) {
+            return enabled && !reduceTransparency
+        }
+#endif
+        return false
     }
 
     static func sanitizedCalendarLeadHours(_ hours: Int) -> Int {

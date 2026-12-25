@@ -5,6 +5,7 @@ import AppKit
 import Combine
 import Darwin
 import EventKit
+import QuartzCore
 
 /// Background EventKit reader owned by MenuBarActivitiesService so the Calendar
 /// widget works independently of whether Dynamic Island is installed.
@@ -80,18 +81,28 @@ final class MenuBarActivitiesService: NSObject, ObservableObject, NSMenuDelegate
         let text: String
         let tooltip: String
         let usesMonospacedDigits: Bool
+        let length: CGFloat
     }
 
     // Status items & menu contexts
     private var statusItems: [UUID: NSStatusItem] = [:]
     private var lastButtonStates: [UUID: ButtonRenderState] = [:]
+    private var lastDisplayedRotatingSlotID: [UUID: UUID] = [:]
     let menuContexts = NSMapTable<NSMenu, MenuContext>.weakToStrongObjects()
     private var openMenuIDs = Set<ObjectIdentifier>()
 
     // Preference diffing cache (prevents JSON decoding on unrelated UserDefaults writes)
     private var lastShouldShow: Bool?
     private var lastEncodedItemsData: Data?
+    private var lastLiquidGlass: Bool?
     private var isDisplayAsleep = false
+
+    var isLiquidGlassActive: Bool {
+        MenuBarActivitiesSupport.usesLiquidGlass(
+            enabled: UserDefaults.standard.bool(forKey: DefaultsKey.menuBarActivitiesLiquidGlass),
+            reduceTransparency: NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        )
+    }
 
     struct RotatingRuntimeState {
         var currentSlotIndex: Int = 0
@@ -223,7 +234,9 @@ final class MenuBarActivitiesService: NSObject, ObservableObject, NSMenuDelegate
         let shouldShow = AppFeature.menuBarActivities.isAvailable
             && defaults.bool(forKey: DefaultsKey.menuBarActivitiesEnabled)
         let rawData = defaults.data(forKey: DefaultsKey.menuBarActivitiesItems)
-        guard shouldShow != lastShouldShow || rawData != lastEncodedItemsData else { return }
+        let liquidGlass = defaults.bool(forKey: DefaultsKey.menuBarActivitiesLiquidGlass)
+        guard shouldShow != lastShouldShow || rawData != lastEncodedItemsData || liquidGlass != lastLiquidGlass else { return }
+        lastLiquidGlass = liquidGlass
         syncWithPreferences()
     }
 
@@ -350,7 +363,8 @@ final class MenuBarActivitiesService: NSObject, ObservableObject, NSMenuDelegate
     // MARK: - Status Items & Memoized Rendering
 
     private func installStatusItem(for item: MenuBarActivityItem) -> NSStatusItem {
-        let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        let initialLength = Self.fixedLength(for: item)
+        let statusItem = NSStatusBar.system.statusItem(withLength: initialLength)
         statusItem.autosaveName = item.autosaveName
         statusItem.behavior = []
         statusItems[item.id] = statusItem
@@ -363,7 +377,10 @@ final class MenuBarActivitiesService: NSObject, ObservableObject, NSMenuDelegate
         statusItem.menu = menu
 
         if let button = statusItem.button {
-            button.cell?.lineBreakMode = .byClipping
+            button.wantsLayer = true
+            button.layer?.masksToBounds = true
+            button.alignment = .center
+            button.cell?.lineBreakMode = .byTruncatingTail
             button.cell?.usesSingleLineMode = true
         }
         return statusItem
@@ -371,6 +388,7 @@ final class MenuBarActivitiesService: NSObject, ObservableObject, NSMenuDelegate
 
     private func removeStatusItem(for id: UUID) {
         lastButtonStates.removeValue(forKey: id)
+        lastDisplayedRotatingSlotID.removeValue(forKey: id)
         guard let statusItem = statusItems.removeValue(forKey: id) else { return }
         statusItem.menu = nil
         NSStatusBar.system.removeStatusItem(statusItem)
@@ -380,6 +398,7 @@ final class MenuBarActivitiesService: NSObject, ObservableObject, NSMenuDelegate
         let existing = statusItems
         statusItems.removeAll()
         lastButtonStates.removeAll()
+        lastDisplayedRotatingSlotID.removeAll()
         for (_, statusItem) in existing {
             statusItem.menu = nil
             NSStatusBar.system.removeStatusItem(statusItem)
@@ -426,8 +445,9 @@ final class MenuBarActivitiesService: NSObject, ObservableObject, NSMenuDelegate
     }
 
     private func updateButton(statusItem: NSStatusItem, for item: MenuBarActivityItem) {
-        if statusItem.length != NSStatusItem.variableLength {
-            statusItem.length = NSStatusItem.variableLength
+        let fixedLength = Self.fixedLength(for: item)
+        if abs(statusItem.length - fixedLength) > 0.5 {
+            statusItem.length = fixedLength
         }
         if !statusItem.isVisible {
             statusItem.isVisible = true
@@ -443,11 +463,32 @@ final class MenuBarActivitiesService: NSObject, ObservableObject, NSMenuDelegate
             symbolName: presentation.symbolName,
             text: effectiveStyle == .icon ? "" : presentation.text,
             tooltip: presentation.tooltip,
-            usesMonospacedDigits: presentation.usesMonospacedDigits
+            usesMonospacedDigits: presentation.usesMonospacedDigits,
+            length: fixedLength
         )
+
+        // Track rotating slot switches so transitions animate only on actual slot changes.
+        let currentSlotID: UUID? = item.kind == .rotating
+            ? activeRotatingSlot(for: item, now: Date())?.slot.id
+            : nil
+        let previousSlotID = lastDisplayedRotatingSlotID[item.id]
+        let didSwitchRotatingSlot = item.kind == .rotating
+            && previousSlotID != nil
+            && currentSlotID != nil
+            && previousSlotID != currentSlotID
+        if let currentSlotID {
+            lastDisplayedRotatingSlotID[item.id] = currentSlotID
+        }
+
         guard lastButtonStates[item.id] != nextState else { return }
         lastButtonStates[item.id] = nextState
 
+        if didSwitchRotatingSlot,
+           let animation = item.rotating?.transitionAnimation {
+            Self.applyRotationTransition(animation, to: button)
+        }
+
+        button.alignment = .center
         button.toolTip = nextState.tooltip
         switch nextState.style {
         case .icon:
@@ -465,6 +506,46 @@ final class MenuBarActivitiesService: NSObject, ObservableObject, NSMenuDelegate
             button.font = Self.menuBarFont(monospacedDigits: nextState.usesMonospacedDigits)
             button.title = nextState.text
         }
+    }
+
+    private static func fixedLength(for item: MenuBarActivityItem) -> CGFloat {
+        let strings = FeatureStrings.menuBarActivities(L10n.shared.language)
+        return MenuBarActivitiesSupport.fixedStatusItemLength(
+            for: item,
+            portsCountFormat: strings.portsCountFormat
+        ) { text, monospaced in
+            let font = Self.menuBarFont(monospacedDigits: monospaced)
+            return NSAttributedString(string: text, attributes: [.font: font]).size().width
+        }
+    }
+
+    private static func applyRotationTransition(_ animation: MenuBarRotationAnimation,
+                                                to button: NSStatusBarButton) {
+        guard animation != .none,
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        button.wantsLayer = true
+        guard let layer = button.layer else { return }
+        layer.masksToBounds = true
+
+        let transition = CATransition()
+        transition.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        switch animation {
+        case .none:
+            return
+        case .crossfade:
+            transition.type = .fade
+            transition.duration = 0.22
+        case .slideUp:
+            transition.type = .push
+            // On a flipped layer (NSStatusBarButton), .fromBottom enters from below and pushes upward.
+            transition.subtype = (layer.isGeometryFlipped || button.isFlipped) ? .fromBottom : .fromTop
+            transition.duration = 0.24
+        case .slideLeft:
+            transition.type = .push
+            transition.subtype = .fromRight
+            transition.duration = 0.24
+        }
+        layer.add(transition, forKey: "menuBarActivityRotate")
     }
 
     private struct ButtonPresentation {
@@ -1295,16 +1376,22 @@ final class MenuBarActivitiesService: NSObject, ObservableObject, NSMenuDelegate
         }
     }
 
-    @objc func advanceRotatingAction(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? UUID,
-              let item = items.first(where: { $0.id == id && $0.kind == .rotating }),
+    func stepRotating(id: UUID, backwards: Bool) {
+        guard let item = items.first(where: { $0.id == id && $0.kind == .rotating }),
               let config = item.rotating else { return }
         let slots = config.enabledSlots
         guard !slots.isEmpty else { return }
         let now = Date()
         var state = rotatingStates[id] ?? RotatingRuntimeState()
         let eligible = eligibleSlotIndices(for: slots, skipIdle: config.skipIdleSlots, now: now)
-        if let next = MenuBarActivitiesSupport.nextRotatingIndex(
+        let pool = eligible.isEmpty ? Array(slots.indices) : eligible
+        if backwards {
+            if let prev = pool.last(where: { $0 < state.currentSlotIndex }) {
+                state.currentSlotIndex = prev
+            } else if let last = pool.last {
+                state.currentSlotIndex = last
+            }
+        } else if let next = MenuBarActivitiesSupport.nextRotatingIndex(
             current: state.currentSlotIndex,
             slotCount: slots.count,
             eligibleIndices: eligible
@@ -1316,13 +1403,22 @@ final class MenuBarActivitiesService: NSObject, ObservableObject, NSMenuDelegate
         refreshButton(for: id)
     }
 
-    @objc func togglePauseRotatingAction(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? UUID else { return }
+    func togglePauseRotating(id: UUID) {
         var state = rotatingStates[id] ?? RotatingRuntimeState()
         state.isPaused.toggle()
         state.lastAdvancedAt = Date()
         rotatingStates[id] = state
         syncRotationTicker(activeRotatingItems: items.filter { $0.isEnabled && $0.kind == .rotating })
+    }
+
+    @objc func advanceRotatingAction(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? UUID else { return }
+        stepRotating(id: id, backwards: false)
+    }
+
+    @objc func togglePauseRotatingAction(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? UUID else { return }
+        togglePauseRotating(id: id)
     }
 
     @objc func selectRotatingSlotAction(_ sender: NSMenuItem) {

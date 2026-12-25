@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Vorssaint
 
 import AppKit
+import SwiftUI
 
 /// Builds native NSMenu dropdowns for each Menu Bar Activity widget, including
 /// lazy recursive submenus for Finder Folders.
@@ -194,6 +195,16 @@ extension MenuBarActivitiesService {
 
         if summary.providers.isEmpty {
             menu.addItem(disabledInfoItem(strings.agentsNoData))
+        } else if isLiquidGlassActive {
+            menu.addItem(hostingMenuItem(
+                for: MenuBarAgentsGlassMenuView(
+                    summary: summary,
+                    showRemaining: config.showRemaining,
+                    now: now,
+                    strings: strings
+                ),
+                width: 268
+            ))
         } else {
             for (index, row) in summary.providers.enumerated() {
                 if index > 0 { menu.addItem(.separator()) }
@@ -635,6 +646,12 @@ extension MenuBarActivitiesService {
 
         if summary.devices.isEmpty {
             menu.addItem(disabledInfoItem(strings.peripheralNoneConnected))
+        } else if isLiquidGlassActive {
+            menu.addItem(sectionHeaderItem(strings.kindPeripheralBattery))
+            menu.addItem(hostingMenuItem(
+                for: MenuBarBatteryGlassMenuView(devices: summary.devices),
+                width: 256
+            ))
         } else {
             menu.addItem(sectionHeaderItem(strings.kindPeripheralBattery))
             for device in summary.devices {
@@ -674,29 +691,29 @@ extension MenuBarActivitiesService {
 
         if let resolved = activeRotatingSlot(for: item, now: now) {
             let slotName = slotDisplayName(resolved.slot, strings: strings)
-            let header = String(format: strings.rotatingShowingFormat, resolved.index + 1, resolved.totalCount, slotName)
-            menu.addItem(sectionHeaderItem(header))
-
-            if slots.count > 1 {
-                let nextItem = NSMenuItem(
-                    title: strings.rotatingNextItem,
-                    action: #selector(advanceRotatingAction(_:)),
-                    keyEquivalent: ""
-                )
-                nextItem.target = self
-                nextItem.representedObject = item.id
-                nextItem.image = Self.menuSymbolImage(named: "forward.fill")
-                menu.addItem(nextItem)
-
-                let pauseItem = NSMenuItem(
-                    title: state.isPaused ? strings.rotatingResume : strings.rotatingPause,
-                    action: #selector(togglePauseRotatingAction(_:)),
-                    keyEquivalent: ""
-                )
-                pauseItem.target = self
-                pauseItem.representedObject = item.id
-                pauseItem.image = Self.menuSymbolImage(named: state.isPaused ? "play.fill" : "pause.fill")
-                menu.addItem(pauseItem)
+            if isLiquidGlassActive && slots.count > 1 {
+                menu.addItem(hostingMenuItem(
+                    for: MenuBarRotatingGlassControlsView(
+                        index: resolved.index,
+                        totalCount: resolved.totalCount,
+                        slotName: slotName,
+                        isPaused: state.isPaused,
+                        strings: strings,
+                        onPrevious: { [weak self, weak menu] in
+                            self?.stepRotating(id: item.id, backwards: true)
+                            menu?.cancelTracking()
+                        },
+                        onTogglePause: { [weak self, weak menu] in
+                            self?.togglePauseRotating(id: item.id)
+                            menu?.cancelTracking()
+                        },
+                        onNext: { [weak self, weak menu] in
+                            self?.stepRotating(id: item.id, backwards: false)
+                            menu?.cancelTracking()
+                        }
+                    ),
+                    width: 268
+                ))
 
                 let switchMenu = NSMenu(title: strings.rotatingSwitchTo)
                 switchMenu.autoenablesItems = false
@@ -716,6 +733,50 @@ extension MenuBarActivitiesService {
                 switchParent.image = Self.menuSymbolImage(named: "list.bullet")
                 switchParent.submenu = switchMenu
                 menu.addItem(switchParent)
+            } else {
+                let header = String(format: strings.rotatingShowingFormat, resolved.index + 1, resolved.totalCount, slotName)
+                menu.addItem(sectionHeaderItem(header))
+
+                if slots.count > 1 {
+                    let nextItem = NSMenuItem(
+                        title: strings.rotatingNextItem,
+                        action: #selector(advanceRotatingAction(_:)),
+                        keyEquivalent: ""
+                    )
+                    nextItem.target = self
+                    nextItem.representedObject = item.id
+                    nextItem.image = Self.menuSymbolImage(named: "forward.fill")
+                    menu.addItem(nextItem)
+
+                    let pauseItem = NSMenuItem(
+                        title: state.isPaused ? strings.rotatingResume : strings.rotatingPause,
+                        action: #selector(togglePauseRotatingAction(_:)),
+                        keyEquivalent: ""
+                    )
+                    pauseItem.target = self
+                    pauseItem.representedObject = item.id
+                    pauseItem.image = Self.menuSymbolImage(named: state.isPaused ? "play.fill" : "pause.fill")
+                    menu.addItem(pauseItem)
+
+                    let switchMenu = NSMenu(title: strings.rotatingSwitchTo)
+                    switchMenu.autoenablesItems = false
+                    for (index, slot) in slots.enumerated() {
+                        let choice = NSMenuItem(
+                            title: slotDisplayName(slot, strings: strings),
+                            action: #selector(selectRotatingSlotAction(_:)),
+                            keyEquivalent: ""
+                        )
+                        choice.target = self
+                        choice.representedObject = RotatingSwitchPayload(rotatingItemID: item.id, targetIndex: index)
+                        choice.image = Self.menuSymbolImage(named: slot.effectiveSymbolName)
+                        choice.state = index == resolved.index ? .on : .off
+                        switchMenu.addItem(choice)
+                    }
+                    let switchParent = NSMenuItem(title: strings.rotatingSwitchTo, action: nil, keyEquivalent: "")
+                    switchParent.image = Self.menuSymbolImage(named: "list.bullet")
+                    switchParent.submenu = switchMenu
+                    menu.addItem(switchParent)
+                }
             }
 
             menu.addItem(.separator())
@@ -752,6 +813,16 @@ extension MenuBarActivitiesService {
         formatter.dateStyle = .none
         return formatter
     }()
+
+    private func hostingMenuItem<V: View>(for view: V, width: CGFloat) -> NSMenuItem {
+        let host = NSHostingView(rootView: view.frame(width: width))
+        host.translatesAutoresizingMaskIntoConstraints = true
+        let fitting = host.fittingSize
+        host.frame = NSRect(origin: .zero, size: NSSize(width: width, height: max(32, fitting.height)))
+        let item = NSMenuItem()
+        item.view = host
+        return item
+    }
 
     private func sectionHeaderItem(_ title: String) -> NSMenuItem {
         NSMenuItem.sectionHeader(title: title)

@@ -452,6 +452,7 @@ enum DefaultsKey {
     // Menu bar activities — pinned folders and periodic status widgets in the menu bar.
     static let menuBarActivitiesEnabled = "menuBarActivitiesEnabled"
     static let menuBarActivitiesItems = "menuBarActivitiesItems" // JSON-encoded [MenuBarActivityItem]
+    static let menuBarActivitiesLiquidGlass = "menuBarActivitiesLiquidGlass" // macOS 26+ Liquid Glass menus and previews (default on)
     static let menuBarMetricOrder = "menuBarMetricOrder" // comma-separated MenuBarMetric raw values
     static let menuBarCombineTemperatures = "menuBarCombineTemperatures" // usage/charge + temperature in one block when possible
     static let menuBarSeparateMetrics = "menuBarSeparateMetrics" // one status item per active metric
@@ -1776,6 +1777,7 @@ enum Defaults {
         DefaultsKey.menuBarIconSymbol: "",
         DefaultsKey.menuBarActivitiesEnabled: false,
         DefaultsKey.menuBarActivitiesItems: Data(),
+        DefaultsKey.menuBarActivitiesLiquidGlass: true,
         DefaultsKey.windowLayoutHiddenActions: "",
         DefaultsKey.windowLayoutWindowGap: 0,
         DefaultsKey.windowLayoutScreenGap: 0,

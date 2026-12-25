@@ -12,6 +12,7 @@ struct MenuBarActivitiesSettingsView: View {
     @ObservedObject private var service = MenuBarActivitiesService.shared
 
     @AppStorage(DefaultsKey.menuBarActivitiesEnabled) private var enabled = false
+    @AppStorage(DefaultsKey.menuBarActivitiesLiquidGlass) private var liquidGlass = true
 
     @State private var editingItem: MenuBarActivityItem?
     @State private var isCreatingNew = false
@@ -57,6 +58,19 @@ struct MenuBarActivitiesSettingsView: View {
                         Toggle(s.enableTitle, isOn: enabledBinding)
                             .labelsHidden()
                     }
+#if compiler(>=6.2)
+                    if #available(macOS 26.0, *) {
+                        Divider()
+                        SettingsRow(
+                            symbol: "sparkles",
+                            title: s.liquidGlassTitle,
+                            caption: s.liquidGlassCaption
+                        ) {
+                            Toggle(s.liquidGlassTitle, isOn: $liquidGlass)
+                                .labelsHidden()
+                        }
+                    }
+#endif
                 }
 
                 activitiesListCard
@@ -282,14 +296,7 @@ struct MenuBarActivitiesSettingsView: View {
                         }
                         .padding(10)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                        .background(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(Color.secondary.opacity(0.06))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .strokeBorder(Color.secondary.opacity(0.12), lineWidth: 1)
-                        )
+                        .menuBarActivityGlassSurface(enabled: liquidGlass, cornerRadius: 10, interactive: true)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -432,6 +439,8 @@ struct MenuBarActivityBadgePreview: View {
     let item: MenuBarActivityItem
     let strings: MenuBarActivitiesStrings
     var compact = false
+    @AppStorage(DefaultsKey.menuBarActivitiesLiquidGlass) private var liquidGlass = true
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     private var drawableSymbol: String {
         if item.kind == .rotating, let first = item.rotating?.enabledSlots.first {
@@ -512,7 +521,21 @@ struct MenuBarActivityBadgePreview: View {
         .foregroundStyle(.white)
         .padding(.horizontal, compact ? 8 : 10)
         .frame(minWidth: compact ? 28 : 32, minHeight: compact ? 24 : 26)
-        .background(Color.black.opacity(0.82), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .background {
+            let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+#if compiler(>=6.2)
+            if #available(macOS 26.0, *),
+               MenuBarActivitiesSupport.usesLiquidGlass(enabled: liquidGlass, reduceTransparency: reduceTransparency) {
+                shape
+                    .fill(Color.black.opacity(0.55))
+                    .glassEffect(.regular, in: shape)
+            } else {
+                shape.fill(Color.black.opacity(0.82))
+            }
+#else
+            shape.fill(Color.black.opacity(0.82))
+#endif
+        }
     }
 }
 
