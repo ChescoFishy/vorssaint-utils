@@ -144,6 +144,14 @@ final class MenuBarActivitiesService: NSObject, ObservableObject, NSMenuDelegate
     private static var statusBarSymbolCache: [String: NSImage] = [:]
     private static var menuSymbolCache: [String: NSImage] = [:]
     private static var symbolExistenceCache: [String: Bool] = [:]
+    private static let finderAppIcon: NSImage? = {
+        let path = "/System/Library/CoreServices/Finder.app"
+        guard FileManager.default.fileExists(atPath: path) else { return nil }
+        let raw = NSWorkspace.shared.icon(forFile: path)
+        let copy = (raw.copy() as? NSImage) ?? raw
+        copy.size = NSSize(width: 16, height: 16)
+        return copy
+    }()
     private static let workspaceIconCache: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()
         cache.countLimit = 256
@@ -1346,7 +1354,8 @@ final class MenuBarActivitiesService: NSObject, ObservableObject, NSMenuDelegate
     static func statusBarSymbolImage(named symbolName: String) -> NSImage? {
         let name = symbolName.isEmpty ? MenuBarActivityKind.finderFolder.defaultSymbolName : symbolName
         if let cached = statusBarSymbolCache[name] { return cached }
-        let config = NSImage.SymbolConfiguration(pointSize: 15, weight: .regular)
+        // Match native macOS menu bar glyph weight and optical height.
+        let config = NSImage.SymbolConfiguration(pointSize: 14, weight: .medium)
         let resolved = NSImage(systemSymbolName: name, accessibilityDescription: nil)
             ?? NSImage(systemSymbolName: MenuBarActivityKind.finderFolder.defaultSymbolName, accessibilityDescription: nil)
         guard let image = resolved?.withSymbolConfiguration(config) else { return nil }
@@ -1355,6 +1364,10 @@ final class MenuBarActivitiesService: NSObject, ObservableObject, NSMenuDelegate
             statusBarSymbolCache[name] = image
         }
         return image
+    }
+
+    static func finderIconImage() -> NSImage? {
+        finderAppIcon ?? menuSymbolImage(named: "folder")
     }
 
     static func menuSymbolImage(named symbolName: String) -> NSImage? {

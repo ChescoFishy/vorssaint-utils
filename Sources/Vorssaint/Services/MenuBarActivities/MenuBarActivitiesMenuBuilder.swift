@@ -82,7 +82,7 @@ extension MenuBarActivitiesService {
         )
         openFolderItem.target = self
         openFolderItem.representedObject = url
-        openFolderItem.image = Self.menuSymbolImage(named: "folder")
+        openFolderItem.image = Self.finderIconImage()
         openFolderItem.isEnabled = listing.failure != .notFound && listing.failure != .notDirectory
         menu.addItem(openFolderItem)
 
@@ -200,37 +200,38 @@ extension MenuBarActivitiesService {
                 let headerTitle = row.isWorking
                     ? "\(row.provider.displayName) · \(strings.agentsWorkingBadge)"
                     : row.provider.displayName
-                let header = disabledHeaderItem(headerTitle, symbol: row.provider.symbol)
-                menu.addItem(header)
+                menu.addItem(sectionHeaderItem(headerTitle))
 
                 if let session = row.sessionWindow {
-                    menu.addItem(disabledInfoItem(
-                        formatAgentWindowLine(
-                            label: strings.agentsSessionLabel,
+                    menu.addItem(badgedInfoItem(
+                        title: strings.agentsSessionLabel,
+                        badge: formatAgentWindowBadge(
                             window: session,
                             showRemaining: config.showRemaining,
                             now: now,
                             strings: strings
-                        )
+                        ),
+                        symbol: "clock"
                     ))
                 }
                 if let weekly = row.weeklyWindow {
-                    menu.addItem(disabledInfoItem(
-                        formatAgentWindowLine(
-                            label: strings.agentsWeeklyLabel,
+                    menu.addItem(badgedInfoItem(
+                        title: strings.agentsWeeklyLabel,
+                        badge: formatAgentWindowBadge(
                             window: weekly,
                             showRemaining: config.showRemaining,
                             now: now,
                             strings: strings
-                        )
+                        ),
+                        symbol: "calendar"
                     ))
                 }
-                let todayLine = String(
-                    format: strings.agentsTodayFormat,
-                    MenuBarActivitiesSupport.formatTokenCount(row.todayTokens),
-                    MenuBarActivitiesSupport.formatCurrency(row.todayCost)
-                )
-                menu.addItem(disabledInfoItem("  \(todayLine)"))
+                let todayBadge = "\(MenuBarActivitiesSupport.formatTokenCount(row.todayTokens)) · \(MenuBarActivitiesSupport.formatCurrency(row.todayCost))"
+                menu.addItem(badgedInfoItem(
+                    title: strings.metricTodayTokens,
+                    badge: todayBadge,
+                    symbol: row.provider.symbol
+                ))
             }
         }
 
@@ -247,19 +248,17 @@ extension MenuBarActivitiesService {
         if includeFooter { addConfigureFooter(to: menu, strings: strings) }
     }
 
-    private func formatAgentWindowLine(label: String,
-                                       window: AgentLimitWindow,
-                                       showRemaining: Bool,
-                                       now: Date,
-                                       strings: MenuBarActivitiesStrings) -> String {
+    private func formatAgentWindowBadge(window: AgentLimitWindow,
+                                        showRemaining: Bool,
+                                        now: Date,
+                                        strings: MenuBarActivitiesStrings) -> String {
         let pct = MenuBarActivitiesSupport.displayPercent(for: window, showRemaining: showRemaining)
-        let suffix = showRemaining ? strings.agentsLeftSuffix : strings.agentsUsedSuffix
-        var line = "  \(label): \(pct)% \(suffix)"
         if let resetDate = window.resetsAt ?? window.estimatedResetsAt, resetDate > now {
             let countdown = MenuBarActivitiesSupport.formatCountdown(resetDate.timeIntervalSince(now))
-            line += " · " + String(format: strings.agentsResetsInFormat, countdown)
+            return "\(pct)% · \(countdown)"
         }
-        return line
+        let suffix = showRemaining ? strings.agentsLeftSuffix : strings.agentsUsedSuffix
+        return "\(pct)% \(suffix)"
     }
 
     // MARK: - 3. Next Calendar Event
@@ -310,12 +309,13 @@ extension MenuBarActivitiesService {
             menu.addItem(disabledInfoItem(strings.calendarNoEvents))
         } else {
             let formatter = Self.calendarShortTimeFormatter
+            menu.addItem(sectionHeaderItem(strings.kindCalendar))
 
             for event in summary.todayEvents.prefix(15) {
-                let timePrefix = event.allDay
+                let timeBadge = event.allDay
                     ? strings.calendarAllDay
-                    : "\(formatter.string(from: event.start))–\(formatter.string(from: event.end))"
-                let title = "\(timePrefix)  \(event.title)"
+                    : formatter.string(from: event.start)
+                let title = MenuBarActivitiesSupport.truncatedTitle(event.title, maxLength: 36)
 
                 if let meetingURL = event.meetingURL {
                     let row = NSMenuItem(
@@ -326,6 +326,7 @@ extension MenuBarActivitiesService {
                     row.target = self
                     row.representedObject = meetingURL
                     row.image = Self.menuSymbolImage(named: "video")
+                    row.badge = NSMenuItemBadge(string: timeBadge)
                     menu.addItem(row)
                 } else {
                     let row = NSMenuItem(
@@ -335,6 +336,7 @@ extension MenuBarActivitiesService {
                     )
                     row.target = self
                     row.image = Self.menuSymbolImage(named: "calendar")
+                    row.badge = NSMenuItemBadge(string: timeBadge)
                     menu.addItem(row)
                 }
             }
@@ -383,7 +385,7 @@ extension MenuBarActivitiesService {
             case .stopwatch: modeName = strings.timerStopwatchMode
             }
             let clock = state.completed ? strings.timerFinishedTitle : (state.displayClock(at: now) ?? "00:00")
-            menu.addItem(disabledHeaderItem("\(modeName) · \(clock)", symbol: "timer"))
+            menu.addItem(sectionHeaderItem("\(modeName) · \(clock)"))
 
             if !state.completed {
                 let toggleItem = NSMenuItem(
@@ -490,13 +492,15 @@ extension MenuBarActivitiesService {
         if summary.entries.isEmpty {
             menu.addItem(disabledInfoItem(strings.portsNoneListening))
         } else {
+            menu.addItem(sectionHeaderItem(strings.kindListeningPorts))
             for entry in summary.entries.prefix(40) {
                 let row = NSMenuItem(
-                    title: ":\(entry.port)  \(entry.processName) (PID \(entry.pid))",
+                    title: "\(entry.processName) (PID \(entry.pid))",
                     action: nil,
                     keyEquivalent: ""
                 )
                 row.image = Self.menuSymbolImage(named: "network")
+                row.badge = NSMenuItemBadge(string: ":\(entry.port)")
 
                 let sub = NSMenu()
                 sub.autoenablesItems = false
@@ -579,16 +583,18 @@ extension MenuBarActivitiesService {
             showSeconds: config.showSeconds
         )
         let localRow = NSMenuItem(
-            title: "\(strings.worldClockLocalLabel) — \(localTime)",
+            title: strings.worldClockLocalLabel,
             action: #selector(copyStringAction(_:)),
             keyEquivalent: ""
         )
         localRow.target = self
         localRow.representedObject = localTime
         localRow.image = Self.menuSymbolImage(named: "clock.fill")
+        localRow.badge = NSMenuItemBadge(string: localTime)
         menu.addItem(localRow)
 
         menu.addItem(.separator())
+        menu.addItem(sectionHeaderItem(strings.kindWorldClock))
 
         let reading = MenuBarActivitiesSupport.formatWorldClock(
             config: config,
@@ -596,15 +602,17 @@ extension MenuBarActivitiesService {
             now: now
         )
         for entry in reading.entries {
-            let suffix = entry.dayOffsetText.map { " (\($0))" } ?? ""
+            let suffix = entry.dayOffsetText.map { " \($0)" } ?? ""
+            let badgeText = "\(entry.timeText)\(suffix)"
             let row = NSMenuItem(
-                title: "\(entry.label) — \(entry.timeText)\(suffix)",
+                title: entry.label,
                 action: #selector(copyStringAction(_:)),
                 keyEquivalent: ""
             )
             row.target = self
-            row.representedObject = "\(entry.label): \(entry.timeText)\(suffix)"
+            row.representedObject = "\(entry.label): \(badgeText)"
             row.image = Self.menuSymbolImage(named: "globe")
+            row.badge = NSMenuItemBadge(string: badgeText)
             menu.addItem(row)
         }
 
@@ -628,14 +636,16 @@ extension MenuBarActivitiesService {
         if summary.devices.isEmpty {
             menu.addItem(disabledInfoItem(strings.peripheralNoneConnected))
         } else {
+            menu.addItem(sectionHeaderItem(strings.kindPeripheralBattery))
             for device in summary.devices {
                 let row = NSMenuItem(
-                    title: "\(device.name) — \(device.percent)%",
+                    title: device.name,
                     action: nil,
                     keyEquivalent: ""
                 )
                 row.isEnabled = false
                 row.image = Self.menuSymbolImage(named: MenuBarActivitiesSupport.symbolName(for: device.kind))
+                row.badge = NSMenuItemBadge(string: "\(device.percent)%")
                 menu.addItem(row)
             }
         }
@@ -665,7 +675,7 @@ extension MenuBarActivitiesService {
         if let resolved = activeRotatingSlot(for: item, now: now) {
             let slotName = slotDisplayName(resolved.slot, strings: strings)
             let header = String(format: strings.rotatingShowingFormat, resolved.index + 1, resolved.totalCount, slotName)
-            menu.addItem(disabledHeaderItem(header, symbol: "arrow.triangle.2.circlepath"))
+            menu.addItem(sectionHeaderItem(header))
 
             if slots.count > 1 {
                 let nextItem = NSMenuItem(
@@ -743,17 +753,15 @@ extension MenuBarActivitiesService {
         return formatter
     }()
 
-    private func disabledHeaderItem(_ title: String, symbol: String) -> NSMenuItem {
+    private func sectionHeaderItem(_ title: String) -> NSMenuItem {
+        NSMenuItem.sectionHeader(title: title)
+    }
+
+    private func badgedInfoItem(title: String, badge: String, symbol: String) -> NSMenuItem {
         let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
         item.isEnabled = false
         item.image = Self.menuSymbolImage(named: symbol)
-        item.attributedTitle = NSAttributedString(
-            string: title,
-            attributes: [
-                .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
-                .foregroundColor: NSColor.labelColor,
-            ]
-        )
+        item.badge = NSMenuItemBadge(string: badge)
         return item
     }
 
