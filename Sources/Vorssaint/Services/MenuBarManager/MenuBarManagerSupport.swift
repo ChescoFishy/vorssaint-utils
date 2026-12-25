@@ -598,4 +598,14 @@ enum MenuBarManagerSupport {
         if !current.isEmpty { tokens.append(foldForSearch(current)) }
         return tokens
     }
+
+    /// Restores global menu bar spacing only when this app wrote it, leaving a user's
+    /// own pre-existing `NSStatusItemSpacing` customization untouched.
+    @discardableResult
+    static func restoreSystemSpacingIfManaged(in defaults: UserDefaults, reset: () -> Void) -> Bool {
+        guard defaults.bool(forKey: DefaultsKey.menuBarSpacingManagedByApp) else { return false }
+        reset()
+        defaults.set(false, forKey: DefaultsKey.menuBarSpacingManagedByApp)
+        return true
+    }
 }

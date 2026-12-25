@@ -449,5 +449,19 @@ enum MenuBarManagerTests {
         suite.expect(snap("pw", owner: "PasswordsMenuBarExtra", title: nil).displayName == "Passwords"
                      && snap("ss", owner: "SSMenuAgent", title: nil).displayName == "Screen Sharing",
                      "humanizes macOS 27 PasswordsMenuBarExtra and SSMenuAgent names")
+
+        let spacingDomain = "MenuBarManagerFullTests." + UUID().uuidString
+        let spacingDefaults = UserDefaults(suiteName: spacingDomain)!
+        defer { spacingDefaults.removePersistentDomain(forName: spacingDomain) }
+        var resetCalls = 0
+        suite.expect(!MenuBarManagerSupport.restoreSystemSpacingIfManaged(in: spacingDefaults) { resetCalls += 1 }
+                     && resetCalls == 0,
+                     "uninstall never clears global menu bar spacing when Vorssaint did not write it")
+        spacingDefaults.set(true, forKey: DefaultsKey.menuBarSpacingManagedByApp)
+        suite.expect(MenuBarManagerSupport.restoreSystemSpacingIfManaged(in: spacingDefaults) { resetCalls += 1 }
+                     && resetCalls == 1
+                     && !spacingDefaults.bool(forKey: DefaultsKey.menuBarSpacingManagedByApp)
+                     && SettingsBackupSupport.machineStateKeys.contains(DefaultsKey.menuBarSpacingManagedByApp),
+                     "uninstall restores global menu bar spacing when Vorssaint modified it and keeps the flag local")
     }
 }

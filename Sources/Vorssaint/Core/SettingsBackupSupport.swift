@@ -237,6 +237,8 @@ enum SettingsBackupSupport {
         // A fit measured against one Mac's camera housing would misfit another's.
         DefaultsKey.notchCameraFitWidth,
         DefaultsKey.notchCameraFitHeight,
+        // Tracks whether this Mac's global menu bar spacing was written by this app.
+        DefaultsKey.menuBarSpacingManagedByApp,
     ]
 
     /// The file's content: an envelope with the format version, the app

@@ -195,6 +195,8 @@ fi
 # that somebody else, or the user, had set.
 sleep_was_ours=0
 [[ "$(defaults read "$BUNDLE" vorssDisabledSleep 2>/dev/null)" == "1" ]] && sleep_was_ours=1
+spacing_was_ours=0
+[[ "$(defaults read "$BUNDLE" menuBarSpacingManagedByApp 2>/dev/null)" == "1" ]] && spacing_was_ours=1
 
 # Whether Space rearranging is still owed back. `--uninstall` clears this
 # marker once the setting is back, so one still here means that restore failed
@@ -250,6 +252,10 @@ rm -rf "$HOME/Library/HTTPStorages/$BUNDLE" "$HOME/Library/HTTPStorages/$BUNDLE.
 # without it zsh aborts the command on an unmatched pattern, which is the
 # ordinary case, and prints an error over a successful uninstall.
 rm -f "$HOME/Library/Preferences/ByHost/$BUNDLE".*.plist(N)
+if (( spacing_was_ours )); then
+    defaults -currentHost delete -globalDomain NSStatusItemSpacing >/dev/null 2>&1 || true
+    defaults -currentHost delete -globalDomain NSStatusItemSelectionPadding >/dev/null 2>&1 || true
+fi
 
 # The closed-lid rule under its current name and the two earlier ones, the
 # same files the app looks for. Each path is checked on its own. zsh passes an

@@ -787,7 +787,7 @@ final class MenuBarManagerService: ObservableObject {
         }
     }
 
-    private func writeSystemSpacing(spacing: NSNumber?, padding: NSNumber?) {
+    private nonisolated static func writeSystemSpacing(spacing: NSNumber?, padding: NSNumber?) {
         CFPreferencesSetValue("NSStatusItemSpacing" as CFString, spacing, kCFPreferencesAnyApplication, kCFPreferencesCurrentUser, kCFPreferencesCurrentHost)
         CFPreferencesSetValue("NSStatusItemSelectionPadding" as CFString, padding, kCFPreferencesAnyApplication, kCFPreferencesCurrentUser, kCFPreferencesCurrentHost)
         CFPreferencesSynchronize(kCFPreferencesAnyApplication, kCFPreferencesCurrentUser, kCFPreferencesCurrentHost)
@@ -795,13 +795,27 @@ final class MenuBarManagerService: ObservableObject {
 
     func setItemSpacing(_ spacing: Int) {
         let clamped = MenuBarManagerSupport.clampItemSpacing(spacing)
-        writeSystemSpacing(spacing: clamped as NSNumber, padding: max(2, clamped / 2) as NSNumber)
+        Self.writeSystemSpacing(spacing: clamped as NSNumber, padding: max(2, clamped / 2) as NSNumber)
+        isWritingInternalDefaults = true
+        defaults.set(true, forKey: DefaultsKey.menuBarSpacingManagedByApp)
+        isWritingInternalDefaults = false
         currentItemSpacing = clamped
     }
 
     func resetItemSpacing() {
-        writeSystemSpacing(spacing: nil, padding: nil)
+        Self.writeSystemSpacing(spacing: nil, padding: nil)
+        isWritingInternalDefaults = true
+        defaults.set(false, forKey: DefaultsKey.menuBarSpacingManagedByApp)
+        isWritingInternalDefaults = false
         currentItemSpacing = nil
+    }
+
+    /// Restores global menu bar item spacing during uninstall if Vorssaint modified it.
+    @discardableResult
+    nonisolated static func restoreSystemSpacingForUninstall(defaults: UserDefaults = .standard) -> Bool {
+        MenuBarManagerSupport.restoreSystemSpacingIfManaged(in: defaults) {
+            writeSystemSpacing(spacing: nil, padding: nil)
+        }
     }
 
     private static func readSystemItemSpacing() -> Int? {

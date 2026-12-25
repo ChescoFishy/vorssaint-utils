@@ -387,6 +387,7 @@ enum DefaultsKey {
     static let menuBarSearchShortcut = "menuBarSearchShortcut"
     static let menuBarLayoutEditorShortcutEnabled = "menuBarLayoutEditorShortcutEnabled"
     static let menuBarLayoutEditorShortcut = "menuBarLayoutEditorShortcut"
+    static let menuBarSpacingManagedByApp = "menuBarSpacingManagedByApp"
     static let panelUtilityMedia = "panelUtilityMedia"
     static let panelUtilityClipboard = "panelUtilityClipboard"
     static let panelUtilityWindowLayout = "panelUtilityWindowLayout"
@@ -1734,6 +1735,7 @@ enum Defaults {
         DefaultsKey.menuBarSearchShortcut: GlobalShortcut.menuBarSearchDefault.storageValue,
         DefaultsKey.menuBarLayoutEditorShortcutEnabled: false,
         DefaultsKey.menuBarLayoutEditorShortcut: GlobalShortcut.menuBarLayoutEditorDefault.storageValue,
+        DefaultsKey.menuBarSpacingManagedByApp: false,
         DefaultsKey.panelUtilityMedia: true,
         DefaultsKey.panelUtilityClipboard: true,
         DefaultsKey.panelUtilityWindowLayout: true,

@@ -42,6 +42,9 @@ enum Uninstaller {
                   ? "UNINSTALL: Space rearranging restored"
                   : "UNINSTALL: Space arrangement restoration could not be confirmed")
         }
+        if MenuBarManagerService.restoreSystemSpacingForUninstall() {
+            print("UNINSTALL: menu bar item spacing restored")
+        }
         do {
             try SMAppService.mainApp.unregister()
             print("UNINSTALL: login item unregistered")
