@@ -1,0 +1,1161 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Vorssaint
+
+import AppKit
+import Combine
+import Darwin
+import EventKit
+
+/// Background EventKit reader owned by MenuBarActivitiesService so the Calendar
+/// widget works independently of whether Dynamic Island is installed.
+private actor MenuBarActivityCalendarReader {
+    private lazy var store = EKEventStore()
+
+    var hasFullAccess: Bool {
+        EKEventStore.authorizationStatus(for: .event) == .fullAccess
+    }
+
+    func readUpcoming(leadHours: Int) -> [NotchCalendarEvent] {
+        guard !Task.isCancelled, hasFullAccess else { return [] }
+        let now = Date()
+        let cal = Calendar.current
+        let start = cal.startOfDay(for: now)
+        let endOfToday = cal.date(byAdding: .day, value: 1, to: start) ?? now.addingTimeInterval(86_400)
+        let horizon = max(endOfToday, now.addingTimeInterval(TimeInterval(leadHours) * 3600))
+        let predicate = store.predicateForEvents(withStart: start, end: horizon, calendars: nil)
+        return store.events(matching: predicate).compactMap { event in
+            guard event.status != .canceled,
+                  event.attendees?.contains(where: { $0.isCurrentUser && $0.participantStatus == .declined }) != true,
+                  let identifier = event.eventIdentifier,
+                  let startDate = event.startDate,
+                  let endDate = event.endDate else { return nil }
+            let recurring = event.hasRecurrenceRules || event.isDetached
+            let countdownKey = NotchCalendarSupport.countdownKey(
+                identifier: identifier,
+                occurrence: recurring ? event.occurrenceDate ?? startDate : nil
+            )
+            return NotchCalendarEvent(
+                id: identifier + ":" + String(startDate.timeIntervalSinceReferenceDate),
+                title: event.title ?? "",
+                calendar: event.calendar.title,
+                start: startDate,
+                end: endDate,
+                allDay: event.isAllDay,
+                location: event.location ?? "",
+                meetingURL: NotchCalendarSupport.meetingURL(
+                    url: event.url,
+                    location: event.location ?? "",
+                    notes: event.notes
+                ),
+                calendarItemIdentifier: event.calendarItemIdentifier,
+                recurring: recurring,
+                countdownKey: countdownKey
+            )
+        }
+    }
+}
+
+/// Owns all pinned Menu Bar Activities status items, their on-demand data
+/// providers, periodic refresh timers, and native dropdown menus.
+final class MenuBarActivitiesService: NSObject, ObservableObject, NSMenuDelegate {
+    static let shared = MenuBarActivitiesService()
+
+    @Published private(set) var items: [MenuBarActivityItem] = []
+
+    final class MenuContext {
+        enum Kind {
+            case activity(UUID)
+            case folderSubmenu(url: URL, depth: Int, visitedCanonicalPaths: Set<String>, config: MenuBarFolderConfig)
+        }
+        let kind: Kind
+
+        init(kind: Kind) {
+            self.kind = kind
+        }
+    }
+
+    private struct ButtonRenderState: Equatable {
+        let style: MenuBarActivityDisplayStyle
+        let symbolName: String
+        let text: String
+        let tooltip: String
+        let usesMonospacedDigits: Bool
+    }
+
+    // Status items & menu contexts
+    private var statusItems: [UUID: NSStatusItem] = [:]
+    private var lastButtonStates: [UUID: ButtonRenderState] = [:]
+    let menuContexts = NSMapTable<NSMenu, MenuContext>.weakToStrongObjects()
+    private var openMenuIDs = Set<ObjectIdentifier>()
+
+    // Preference diffing cache (prevents JSON decoding on unrelated UserDefaults writes)
+    private var lastShouldShow: Bool?
+    private var lastEncodedItemsData: Data?
+    private var isDisplayAsleep = false
+
+    // Live cached readings per provider family (only populated while demanded)
+    private(set) var latestAgentSnapshot = AgentUsageSnapshot()
+    private(set) var calendarEvents: [NotchCalendarEvent] = []
+    private(set) var calendarHasAccess = false
+    private(set) var timerStates: [UUID: MenuBarActivityTimerState] = [:]
+    private(set) var listeningPorts: [PortManagerEntry] = []
+    private(set) var peripheralDevices: [PeripheralBatteryDevice] = []
+
+    // Observers & demand-driven provider resources
+    private var defaultsObserver: NSObjectProtocol?
+    private var workspaceObservers: [NSObjectProtocol] = []
+    private var systemClockObservers: [NSObjectProtocol] = []
+    private var languageCancellable: AnyCancellable?
+
+    private var agentCancellable: AnyCancellable?
+    private var agentDemanded = false
+    private var agentTickTimer: Timer?
+
+    private var calendarReader: MenuBarActivityCalendarReader?
+    private var calendarTask: Task<Void, Never>?
+    private var calendarTickTimer: Timer?
+    private var calendarObservers: [NSObjectProtocol] = []
+    private var calendarPermCancellable: AnyCancellable?
+
+    private var timerTickTimer: Timer?
+
+    private var portsTimer: Timer?
+    private var portsRefreshInterval: Int = 0
+    private var portsRefreshing = false
+
+    private var clockTimer: Timer?
+    private var clockShowsSeconds: Bool?
+
+    private var peripheralSampler: PeripheralBatterySampler?
+    private var peripheralTimer: Timer?
+    private var peripheralRefreshInterval: Int = 0
+    private let peripheralQueue = DispatchQueue(label: "com.vorssaint.menubar-activities.peripherals", qos: .utility)
+
+    // Reusable image & font caches (main thread only)
+    private static let emptyStatusImage = NSImage()
+    private static var statusBarSymbolCache: [String: NSImage] = [:]
+    private static var menuSymbolCache: [String: NSImage] = [:]
+    private static var symbolExistenceCache: [String: Bool] = [:]
+    private static let workspaceIconCache: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = 256
+        return cache
+    }()
+    private static let menuBarRegularFont = NSFont.menuBarFont(ofSize: 0)
+    private static let menuBarMonospacedFont = NSFont.monospacedDigitSystemFont(
+        ofSize: NSFont.menuBarFont(ofSize: 0).pointSize,
+        weight: .regular
+    )
+
+    private override init() {
+        super.init()
+        reloadItemsFromDefaults(force: true)
+
+        defaultsObserver = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification,
+            object: UserDefaults.standard,
+            queue: .main
+        ) { [weak self] _ in
+            self?.handleDefaultsDidChange()
+        }
+
+        languageCancellable = L10n.shared.$language
+            .removeDuplicates()
+            .dropFirst()
+            .sink { [weak self] _ in
+                self?.refreshAllButtons()
+            }
+
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.screensDidSleepNotification, NSWorkspace.willSleepNotification] {
+            workspaceObservers.append(
+                wsCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                    self?.handleDisplaySleep()
+                }
+            )
+        }
+        for name in [NSWorkspace.screensDidWakeNotification, NSWorkspace.didWakeNotification] {
+            workspaceObservers.append(
+                wsCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                    self?.handleDisplayWake()
+                }
+            )
+        }
+
+        for name in [Notification.Name.NSSystemClockDidChange, .NSSystemTimeZoneDidChange] {
+            systemClockObservers.append(
+                NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                    self?.handleClockOrTimeZoneChange()
+                }
+            )
+        }
+    }
+
+    deinit {
+        if let defaultsObserver {
+            NotificationCenter.default.removeObserver(defaultsObserver)
+        }
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        for observer in workspaceObservers { wsCenter.removeObserver(observer) }
+        for observer in systemClockObservers { NotificationCenter.default.removeObserver(observer) }
+    }
+
+    // MARK: - Lifecycle & Persistence
+
+    private func handleDefaultsDidChange() {
+        let defaults = UserDefaults.standard
+        let shouldShow = AppFeature.menuBarActivities.isAvailable
+            && defaults.bool(forKey: DefaultsKey.menuBarActivitiesEnabled)
+        let rawData = defaults.data(forKey: DefaultsKey.menuBarActivitiesItems)
+        guard shouldShow != lastShouldShow || rawData != lastEncodedItemsData else { return }
+        syncWithPreferences()
+    }
+
+    private func handleDisplaySleep() {
+        guard !isDisplayAsleep else { return }
+        isDisplayAsleep = true
+        pausePeriodicTimers()
+    }
+
+    private func handleDisplayWake() {
+        guard isDisplayAsleep else { return }
+        isDisplayAsleep = false
+        syncWithPreferences()
+    }
+
+    private func handleClockOrTimeZoneChange() {
+        guard !isDisplayAsleep else { return }
+        let clockItems = items.filter { $0.isEnabled && $0.kind == .worldClock }
+        guard !clockItems.isEmpty else { return }
+        let needsSeconds = clockItems.contains { ($0.worldClock ?? MenuBarWorldClockConfig()).showSeconds }
+        stopClockProvider()
+        startClockProvider(showSeconds: needsSeconds)
+        refreshButtons(matching: .worldClock)
+    }
+
+    func syncWithPreferences() {
+        reloadItemsFromDefaults(force: false)
+
+        let defaults = UserDefaults.standard
+        let shouldShow = AppFeature.menuBarActivities.isAvailable
+            && defaults.bool(forKey: DefaultsKey.menuBarActivitiesEnabled)
+        lastShouldShow = shouldShow
+
+        guard shouldShow else {
+            tearDown()
+            return
+        }
+
+        let activeItems = items.filter(\.isEnabled)
+        let activeIDs = Set(activeItems.map(\.id))
+
+        for staleID in statusItems.keys where !activeIDs.contains(staleID) {
+            removeStatusItem(for: staleID)
+        }
+        let knownIDs = Set(items.map(\.id))
+        for timerID in timerStates.keys where !knownIDs.contains(timerID) {
+            timerStates.removeValue(forKey: timerID)
+        }
+
+        syncProviders(for: activeItems)
+
+        for item in activeItems {
+            let statusItem = statusItems[item.id] ?? installStatusItem(for: item)
+            updateButton(statusItem: statusItem, for: item)
+        }
+    }
+
+    func tearDown() {
+        removeAllStatusItems()
+        stopAllProviders()
+    }
+
+    func save(_ updatedItems: [MenuBarActivityItem]) {
+        let clamped = Array(updatedItems.prefix(MenuBarActivitiesSupport.maximumItems))
+            .map(MenuBarActivitiesSupport.sanitizedItem)
+        let encoded = MenuBarActivitiesSupport.encode(clamped)
+        lastEncodedItemsData = encoded
+        items = clamped
+        UserDefaults.standard.set(encoded, forKey: DefaultsKey.menuBarActivitiesItems)
+        syncWithPreferences()
+    }
+
+    func upsert(_ item: MenuBarActivityItem) {
+        let clean = MenuBarActivitiesSupport.sanitizedItem(item)
+        guard clean.isValid else { return }
+        var updated = items
+        if let index = updated.firstIndex(where: { $0.id == clean.id }) {
+            updated[index] = clean
+        } else {
+            guard updated.count < MenuBarActivitiesSupport.maximumItems else { return }
+            updated.append(clean)
+        }
+        save(updated)
+    }
+
+    func remove(id: UUID) {
+        timerStates.removeValue(forKey: id)
+        save(items.filter { $0.id != id })
+    }
+
+    func setEnabled(id: UUID, isEnabled: Bool) {
+        var updated = items
+        guard let index = updated.firstIndex(where: { $0.id == id }) else { return }
+        updated[index].isEnabled = isEnabled
+        save(updated)
+    }
+
+    func move(source: UUID, to target: UUID) {
+        let updated = MenuBarActivitiesSupport.reordered(items, moving: source, to: target)
+        guard updated != items else { return }
+        save(updated)
+    }
+
+    private func reloadItemsFromDefaults(force: Bool) {
+        let rawData = UserDefaults.standard.data(forKey: DefaultsKey.menuBarActivitiesItems)
+        guard force || rawData != lastEncodedItemsData else { return }
+        lastEncodedItemsData = rawData
+        let decoded = MenuBarActivitiesSupport.decode(rawData)
+        if decoded != items {
+            items = decoded
+        }
+    }
+
+    // MARK: - Status Items & Memoized Rendering
+
+    private func installStatusItem(for item: MenuBarActivityItem) -> NSStatusItem {
+        let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        statusItem.autosaveName = item.autosaveName
+        statusItem.behavior = []
+        statusItems[item.id] = statusItem
+        statusItem.isVisible = true
+
+        let menu = NSMenu(title: item.effectiveLabel)
+        menu.delegate = self
+        menu.autoenablesItems = false
+        menuContexts.setObject(MenuContext(kind: .activity(item.id)), forKey: menu)
+        statusItem.menu = menu
+
+        if let button = statusItem.button {
+            button.cell?.lineBreakMode = .byClipping
+            button.cell?.usesSingleLineMode = true
+        }
+        return statusItem
+    }
+
+    private func removeStatusItem(for id: UUID) {
+        lastButtonStates.removeValue(forKey: id)
+        guard let statusItem = statusItems.removeValue(forKey: id) else { return }
+        statusItem.menu = nil
+        NSStatusBar.system.removeStatusItem(statusItem)
+    }
+
+    private func removeAllStatusItems() {
+        let existing = statusItems
+        statusItems.removeAll()
+        lastButtonStates.removeAll()
+        for (_, statusItem) in existing {
+            statusItem.menu = nil
+            NSStatusBar.system.removeStatusItem(statusItem)
+        }
+    }
+
+    private func refreshAllButtons() {
+        for item in items where item.isEnabled {
+            if let statusItem = statusItems[item.id] {
+                updateButton(statusItem: statusItem, for: item)
+            }
+        }
+    }
+
+    private func refreshButtons(matching kind: MenuBarActivityKind) {
+        for item in items where item.isEnabled && item.kind == kind {
+            if let statusItem = statusItems[item.id] {
+                updateButton(statusItem: statusItem, for: item)
+            }
+        }
+    }
+
+    private func refreshButton(for id: UUID) {
+        guard let item = items.first(where: { $0.id == id && $0.isEnabled }),
+              let statusItem = statusItems[id] else { return }
+        updateButton(statusItem: statusItem, for: item)
+    }
+
+    private func updateButton(statusItem: NSStatusItem, for item: MenuBarActivityItem) {
+        if statusItem.length != NSStatusItem.variableLength {
+            statusItem.length = NSStatusItem.variableLength
+        }
+        if !statusItem.isVisible {
+            statusItem.isVisible = true
+        }
+        guard let button = statusItem.button else { return }
+
+        let presentation = buttonPresentation(for: item)
+        let effectiveStyle: MenuBarActivityDisplayStyle =
+            presentation.text.isEmpty ? .icon : item.displayStyle
+
+        let nextState = ButtonRenderState(
+            style: effectiveStyle,
+            symbolName: presentation.symbolName,
+            text: effectiveStyle == .icon ? "" : presentation.text,
+            tooltip: presentation.tooltip,
+            usesMonospacedDigits: presentation.usesMonospacedDigits
+        )
+        guard lastButtonStates[item.id] != nextState else { return }
+        lastButtonStates[item.id] = nextState
+
+        button.toolTip = nextState.tooltip
+        switch nextState.style {
+        case .icon:
+            button.image = Self.statusBarSymbolImage(named: nextState.symbolName)
+            button.imagePosition = .imageOnly
+            button.title = ""
+        case .text:
+            button.image = Self.emptyStatusImage
+            button.imagePosition = .noImage
+            button.font = Self.menuBarFont(monospacedDigits: nextState.usesMonospacedDigits)
+            button.title = nextState.text
+        case .iconAndText:
+            button.image = Self.statusBarSymbolImage(named: nextState.symbolName)
+            button.imagePosition = .imageLeading
+            button.font = Self.menuBarFont(monospacedDigits: nextState.usesMonospacedDigits)
+            button.title = nextState.text
+        }
+    }
+
+    private struct ButtonPresentation {
+        let symbolName: String
+        let text: String
+        let tooltip: String
+        let usesMonospacedDigits: Bool
+    }
+
+    private func buttonPresentation(for item: MenuBarActivityItem) -> ButtonPresentation {
+        let strings = FeatureStrings.menuBarActivities(L10n.shared.language)
+        let now = Date()
+        let customLabel = MenuBarActivitiesSupport.sanitizedLabel(item.label)
+
+        switch item.kind {
+        case .finderFolder:
+            let path = item.folder?.path ?? ""
+            let label = item.effectiveLabel
+            let abbrev = MenuBarActivitiesSupport.abbreviatedPath(path)
+            let tooltip = label == (item.folder?.folderName ?? "") ? abbrev : "\(label) — \(abbrev)"
+            return ButtonPresentation(
+                symbolName: item.effectiveSymbolName,
+                text: label,
+                tooltip: tooltip,
+                usesMonospacedDigits: false
+            )
+
+        case .aiAgents:
+            let config = item.aiAgents ?? MenuBarAIAgentsConfig()
+            let summary = MenuBarActivitiesSupport.summarizeAgentUsage(
+                snapshot: latestAgentSnapshot,
+                config: config,
+                now: now
+            )
+            let readout = customLabel.isEmpty ? summary.menuBarText : "\(customLabel) \(summary.menuBarText)"
+            let providerTitle = summary.activeProvider?.displayName ?? strings.kindAIAgents
+            return ButtonPresentation(
+                symbolName: item.effectiveSymbolName,
+                text: readout,
+                tooltip: "\(providerTitle): \(summary.menuBarText)",
+                usesMonospacedDigits: true
+            )
+
+        case .calendarEvent:
+            let config = item.calendar ?? MenuBarCalendarConfig()
+            if !calendarHasAccess {
+                return ButtonPresentation(
+                    symbolName: item.effectiveSymbolName,
+                    text: customLabel.isEmpty ? strings.kindCalendar : customLabel,
+                    tooltip: strings.calendarPermissionNeeded,
+                    usesMonospacedDigits: false
+                )
+            }
+            let summary = MenuBarActivitiesSupport.summarizeCalendar(
+                events: calendarEvents,
+                config: config,
+                now: now,
+                nowLabel: strings.calendarNowLabel,
+                emptyLabel: strings.calendarNoEvents
+            )
+            let readout = customLabel.isEmpty ? summary.menuBarText : "\(customLabel) · \(summary.menuBarText)"
+            return ButtonPresentation(
+                symbolName: item.effectiveSymbolName,
+                text: readout,
+                tooltip: summary.highlightedEvent?.title ?? strings.calendarNoEvents,
+                usesMonospacedDigits: true
+            )
+
+        case .timer:
+            let state = timerStates[item.id] ?? MenuBarActivityTimerState()
+            let clock = state.displayClock(at: now)
+            let text: String
+            if let clock {
+                if state.completed {
+                    text = "\(strings.timerFinishedTitle)!"
+                } else {
+                    text = customLabel.isEmpty ? clock : "\(customLabel) \(clock)"
+                }
+            } else {
+                text = customLabel
+            }
+            let tooltip = clock.map { "\(strings.kindTimer): \($0)" } ?? strings.kindTimer
+            return ButtonPresentation(
+                symbolName: item.effectiveSymbolName,
+                text: text,
+                tooltip: tooltip,
+                usesMonospacedDigits: true
+            )
+
+        case .listeningPorts:
+            let config = item.ports ?? MenuBarPortsConfig()
+            let summary = MenuBarActivitiesSupport.summarizePorts(entries: listeningPorts, config: config)
+            let text: String
+            if !customLabel.isEmpty {
+                text = "\(customLabel) \(summary.menuBarText)"
+            } else if item.displayStyle == .text {
+                text = String(format: strings.portsCountFormat, summary.entries.count)
+            } else {
+                text = summary.menuBarText
+            }
+            return ButtonPresentation(
+                symbolName: item.effectiveSymbolName,
+                text: text,
+                tooltip: "\(strings.kindListeningPorts): \(String(format: strings.portsCountFormat, summary.entries.count))",
+                usesMonospacedDigits: true
+            )
+
+        case .worldClock:
+            let config = item.worldClock ?? MenuBarWorldClockConfig()
+            let menuBarText = MenuBarActivitiesSupport.formatWorldClockMenuBarText(
+                config: config,
+                customLabel: item.label,
+                now: now
+            )
+            return ButtonPresentation(
+                symbolName: item.effectiveSymbolName,
+                text: menuBarText,
+                tooltip: "\(strings.kindWorldClock): \(config.timeZoneIdentifier)",
+                usesMonospacedDigits: true
+            )
+
+        case .peripheralBattery:
+            let config = item.peripheralBattery ?? MenuBarPeripheralBatteryConfig()
+            let summary = MenuBarActivitiesSupport.summarizePeripheralBattery(
+                devices: peripheralDevices,
+                config: config
+            )
+            let useDynamicSymbol = item.symbolName.isEmpty || item.symbolName == MenuBarActivityKind.peripheralBattery.defaultSymbolName
+            let symbol = useDynamicSymbol ? summary.symbolName : item.effectiveSymbolName
+            let text = customLabel.isEmpty ? summary.menuBarText : "\(customLabel) \(summary.menuBarText)"
+            let tooltip = summary.highlightedDevice.map { "\($0.name): \($0.percent)%" } ?? strings.peripheralNoneConnected
+            return ButtonPresentation(
+                symbolName: symbol,
+                text: text,
+                tooltip: tooltip,
+                usesMonospacedDigits: true
+            )
+        }
+    }
+
+    // MARK: - On-Demand Data Providers
+
+    private func syncProviders(for activeItems: [MenuBarActivityItem]) {
+        if isDisplayAsleep {
+            pausePeriodicTimers()
+            return
+        }
+
+        // 1. AI Agents
+        let agentItems = activeItems.filter { $0.kind == .aiAgents }
+        if !agentItems.isEmpty {
+            let needsCountdownTick = agentItems.contains { ($0.aiAgents ?? MenuBarAIAgentsConfig()).needsCountdownTick }
+            startAgentsProviderIfNeeded(needsCountdownTick: needsCountdownTick)
+        } else {
+            stopAgentsProvider()
+        }
+
+        // 2. Calendar
+        if activeItems.contains(where: { $0.kind == .calendarEvent }) {
+            startCalendarProviderIfNeeded()
+        } else {
+            stopCalendarProvider()
+        }
+
+        // 3. Timer
+        syncTimerTicker(activeTimerItems: activeItems.filter { $0.kind == .timer })
+
+        // 4. Listening Ports
+        let portItems = activeItems.filter { $0.kind == .listeningPorts }
+        if !portItems.isEmpty {
+            let interval = portItems.map { ($0.ports ?? MenuBarPortsConfig()).refreshIntervalSeconds }.min() ?? 10
+            startPortsProvider(intervalSeconds: interval)
+        } else {
+            stopPortsProvider()
+        }
+
+        // 5. World Clock
+        let clockItems = activeItems.filter { $0.kind == .worldClock }
+        if !clockItems.isEmpty {
+            let needsSeconds = clockItems.contains { ($0.worldClock ?? MenuBarWorldClockConfig()).showSeconds }
+            startClockProvider(showSeconds: needsSeconds)
+        } else {
+            stopClockProvider()
+        }
+
+        // 6. Peripheral Battery
+        let batteryItems = activeItems.filter { $0.kind == .peripheralBattery }
+        if !batteryItems.isEmpty {
+            let interval = batteryItems.map { ($0.peripheralBattery ?? MenuBarPeripheralBatteryConfig()).refreshIntervalSeconds }.min() ?? 60
+            startPeripheralProvider(intervalSeconds: interval)
+        } else {
+            stopPeripheralProvider()
+        }
+    }
+
+    private func pausePeriodicTimers() {
+        agentTickTimer?.invalidate()
+        agentTickTimer = nil
+        calendarTickTimer?.invalidate()
+        calendarTickTimer = nil
+        timerTickTimer?.invalidate()
+        timerTickTimer = nil
+        portsTimer?.invalidate()
+        portsTimer = nil
+        portsRefreshInterval = 0
+        clockTimer?.invalidate()
+        clockTimer = nil
+        clockShowsSeconds = nil
+        peripheralTimer?.invalidate()
+        peripheralTimer = nil
+        peripheralRefreshInterval = 0
+    }
+
+    private func stopAllProviders() {
+        stopAgentsProvider()
+        stopCalendarProvider()
+        stopTimerTicker()
+        stopPortsProvider()
+        stopClockProvider()
+        stopPeripheralProvider()
+    }
+
+    // AI Agents Provider
+    private func startAgentsProviderIfNeeded(needsCountdownTick: Bool) {
+        if !agentDemanded {
+            agentDemanded = true
+            let service = AgentUsageService.shared
+            service.setMenuBarActivitiesDemand(true)
+            latestAgentSnapshot = service.snapshot
+            agentCancellable = service.$snapshot
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] snapshot in
+                    self?.latestAgentSnapshot = snapshot
+                    self?.refreshButtons(matching: .aiAgents)
+                }
+        }
+        if needsCountdownTick {
+            if agentTickTimer == nil {
+                let timer = Timer(timeInterval: 30, repeats: true) { [weak self] _ in
+                    self?.refreshButtons(matching: .aiAgents)
+                }
+                timer.tolerance = 5
+                RunLoop.main.add(timer, forMode: .common)
+                agentTickTimer = timer
+            }
+        } else {
+            agentTickTimer?.invalidate()
+            agentTickTimer = nil
+        }
+    }
+
+    private func stopAgentsProvider() {
+        agentTickTimer?.invalidate()
+        agentTickTimer = nil
+        agentCancellable?.cancel()
+        agentCancellable = nil
+        if agentDemanded {
+            agentDemanded = false
+            AgentUsageService.shared.setMenuBarActivitiesDemand(false)
+        }
+    }
+
+    // Calendar Provider
+    private func startCalendarProviderIfNeeded() {
+        if calendarReader == nil {
+            calendarReader = MenuBarActivityCalendarReader()
+            for name in [Notification.Name.EKEventStoreChanged, NSApplication.didBecomeActiveNotification,
+                         .NSSystemClockDidChange, .NSSystemTimeZoneDidChange, .NSCalendarDayChanged] {
+                calendarObservers.append(
+                    NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                        self?.refreshCalendarEvents()
+                    }
+                )
+            }
+            calendarPermCancellable = Permissions.shared.$calendarAccess
+                .removeDuplicates()
+                .sink { [weak self] _ in
+                    self?.refreshCalendarEvents()
+                }
+            refreshCalendarEvents()
+        }
+        if calendarTickTimer == nil {
+            let timer = Timer(timeInterval: 30, repeats: true) { [weak self] _ in
+                self?.refreshButtons(matching: .calendarEvent)
+            }
+            timer.tolerance = 5
+            RunLoop.main.add(timer, forMode: .common)
+            calendarTickTimer = timer
+        }
+    }
+
+    private func stopCalendarProvider() {
+        calendarTickTimer?.invalidate()
+        calendarTickTimer = nil
+        calendarTask?.cancel()
+        calendarTask = nil
+        calendarPermCancellable?.cancel()
+        calendarPermCancellable = nil
+        for observer in calendarObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        calendarObservers.removeAll()
+        calendarReader = nil
+        calendarEvents = []
+    }
+
+    func refreshCalendarEvents() {
+        guard let reader = calendarReader else { return }
+        let maxLeadHours = items
+            .filter { $0.isEnabled && $0.kind == .calendarEvent }
+            .map { ($0.calendar ?? MenuBarCalendarConfig()).leadHours }
+            .max() ?? 12
+        calendarTask?.cancel()
+        calendarTask = Task { [weak self] in
+            let hasAccess = await reader.hasFullAccess
+            let events = hasAccess ? await reader.readUpcoming(leadHours: maxLeadHours) : []
+            guard !Task.isCancelled else { return }
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                let changed = self.calendarHasAccess != hasAccess || self.calendarEvents != events
+                self.calendarHasAccess = hasAccess
+                self.calendarEvents = events
+                if changed {
+                    self.refreshButtons(matching: .calendarEvent)
+                }
+            }
+        }
+    }
+
+    // Timer Ticker
+    private func syncTimerTicker(activeTimerItems: [MenuBarActivityItem]) {
+        guard !isDisplayAsleep else {
+            stopTimerTicker()
+            return
+        }
+        let hasRunning = activeTimerItems.contains { timerStates[$0.id]?.isRunning == true }
+        if hasRunning {
+            guard timerTickTimer == nil else { return }
+            let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
+                self?.tickTimers()
+            }
+            timer.tolerance = 0.1
+            RunLoop.main.add(timer, forMode: .common)
+            timerTickTimer = timer
+        } else {
+            stopTimerTicker()
+        }
+    }
+
+    private func stopTimerTicker() {
+        timerTickTimer?.invalidate()
+        timerTickTimer = nil
+    }
+
+    private func tickTimers() {
+        let now = Date()
+        var anyRunning = false
+        for item in items where item.isEnabled && item.kind == .timer {
+            guard var state = timerStates[item.id] else { continue }
+            let didFinish = state.tick(now: now)
+            timerStates[item.id] = state
+            if didFinish {
+                let config = item.timer ?? MenuBarTimerConfig()
+                if config.playSound {
+                    NSSound(named: NSSound.Name("Glass"))?.play()
+                }
+            }
+            if state.isRunning {
+                anyRunning = true
+            }
+            refreshButton(for: item.id)
+        }
+        if !anyRunning {
+            stopTimerTicker()
+        }
+    }
+
+    // Listening Ports Provider
+    private func startPortsProvider(intervalSeconds: Int) {
+        if portsTimer != nil, portsRefreshInterval == intervalSeconds { return }
+        portsTimer?.invalidate()
+        portsRefreshInterval = intervalSeconds
+        refreshListeningPorts()
+        let timer = Timer(timeInterval: TimeInterval(intervalSeconds), repeats: true) { [weak self] _ in
+            self?.refreshListeningPorts()
+        }
+        timer.tolerance = min(5, TimeInterval(intervalSeconds) * 0.25)
+        RunLoop.main.add(timer, forMode: .common)
+        portsTimer = timer
+    }
+
+    private func stopPortsProvider() {
+        portsTimer?.invalidate()
+        portsTimer = nil
+        portsRefreshInterval = 0
+        listeningPorts = []
+    }
+
+    func refreshListeningPorts() {
+        guard !portsRefreshing else { return }
+        portsRefreshing = true
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let entries = Self.fetchListeningPortsSnapshot()
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.portsRefreshing = false
+                if let entries, entries != self.listeningPorts {
+                    self.listeningPorts = entries
+                    self.refreshButtons(matching: .listeningPorts)
+                }
+            }
+        }
+    }
+
+    private static func fetchListeningPortsSnapshot() -> [PortManagerEntry]? {
+        let result = Shell.run("/usr/sbin/lsof", PortManagerSupport.lsofArguments)
+        guard result.status >= 0 else { return nil }
+        // Deduplicate proc_pidinfo lookups when one process listens on multiple sockets.
+        var startTimesByPID: [pid_t: UInt64?] = [:]
+        return PortManagerSupport.parseLsof(result.output).map { entry in
+            let startedAt: UInt64?
+            if let cached = startTimesByPID[entry.pid] {
+                startedAt = cached
+            } else {
+                let fetched = KillProcessService.startTime(for: entry.pid)
+                startTimesByPID[entry.pid] = fetched
+                startedAt = fetched
+            }
+            return PortManagerEntry(
+                port: entry.port,
+                protocolName: entry.protocolName,
+                address: entry.address,
+                pid: entry.pid,
+                processName: entry.processName,
+                startedAt: startedAt
+            )
+        }
+    }
+
+    // World Clock Provider (minute-aligned when seconds are hidden)
+    private func startClockProvider(showSeconds: Bool) {
+        if clockTimer != nil, clockShowsSeconds == showSeconds { return }
+        clockTimer?.invalidate()
+        clockShowsSeconds = showSeconds
+        if showSeconds {
+            let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
+                self?.refreshButtons(matching: .worldClock)
+            }
+            timer.tolerance = 0.08
+            RunLoop.main.add(timer, forMode: .common)
+            clockTimer = timer
+        } else {
+            scheduleNextMinuteAlignedClockTick()
+        }
+    }
+
+    private func scheduleNextMinuteAlignedClockTick() {
+        clockTimer?.invalidate()
+        let delay = MenuBarActivitiesSupport.nextMinuteAlignmentDelay(from: Date())
+        let timer = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
+            guard let self, !self.isDisplayAsleep, self.clockShowsSeconds == false else { return }
+            self.refreshButtons(matching: .worldClock)
+            self.scheduleNextMinuteAlignedClockTick()
+        }
+        timer.tolerance = 0.25
+        RunLoop.main.add(timer, forMode: .common)
+        clockTimer = timer
+    }
+
+    private func stopClockProvider() {
+        clockTimer?.invalidate()
+        clockTimer = nil
+        clockShowsSeconds = nil
+    }
+
+    // Peripheral Battery Provider
+    private func startPeripheralProvider(intervalSeconds: Int) {
+        if peripheralSampler == nil {
+            let sampler = PeripheralBatterySampler()
+            sampler.onBluetoothRefresh = { [weak self] in
+                DispatchQueue.main.async {
+                    self?.refreshPeripheralBatteries()
+                }
+            }
+            sampler.setEnabled(true)
+            peripheralSampler = sampler
+        }
+        if peripheralTimer != nil, peripheralRefreshInterval == intervalSeconds { return }
+        peripheralTimer?.invalidate()
+        peripheralRefreshInterval = intervalSeconds
+        refreshPeripheralBatteries()
+        let timer = Timer(timeInterval: TimeInterval(intervalSeconds), repeats: true) { [weak self] _ in
+            self?.refreshPeripheralBatteries()
+        }
+        timer.tolerance = min(10, TimeInterval(intervalSeconds) * 0.2)
+        RunLoop.main.add(timer, forMode: .common)
+        peripheralTimer = timer
+    }
+
+    private func stopPeripheralProvider() {
+        peripheralTimer?.invalidate()
+        peripheralTimer = nil
+        peripheralRefreshInterval = 0
+        peripheralSampler?.setEnabled(false)
+        peripheralSampler = nil
+        peripheralDevices = []
+    }
+
+    func refreshPeripheralBatteries() {
+        guard let sampler = peripheralSampler else { return }
+        peripheralQueue.async { [weak self] in
+            let sample = sampler.sample(now: ProcessInfo.processInfo.systemUptime)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                guard sample.devices != self.peripheralDevices else { return }
+                self.peripheralDevices = sample.devices
+                self.refreshButtons(matching: .peripheralBattery)
+            }
+        }
+    }
+
+    // MARK: - NSMenuDelegate
+
+    func menuHasKeyEquivalent(_ menu: NSMenu,
+                              for event: NSEvent,
+                              target: AutoreleasingUnsafeMutablePointer<AnyObject?>,
+                              action: UnsafeMutablePointer<Selector?>) -> Bool {
+        // Prevent global keyboard shortcut scans from triggering menu rebuilds.
+        false
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        openMenuIDs.insert(ObjectIdentifier(menu))
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        let id = ObjectIdentifier(menu)
+        openMenuIDs.remove(id)
+        // Release nested folder submenus and 16x16 icons after the selected
+        // item's action completes on the current run loop turn.
+        guard let context = menuContexts.object(forKey: menu),
+              case .activity = context.kind else { return }
+        DispatchQueue.main.async { [weak self, weak menu] in
+            guard let self, let menu, !self.openMenuIDs.contains(ObjectIdentifier(menu)) else { return }
+            menu.removeAllItems()
+        }
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        guard let context = menuContexts.object(forKey: menu) else { return }
+        populateMenu(menu, context: context)
+    }
+
+    // MARK: - Menu Actions
+
+    @objc func openFolderInFinder(_ sender: NSMenuItem) {
+        guard let url = sender.representedObject as? URL else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    @objc func openEntry(_ sender: NSMenuItem) {
+        guard let url = sender.representedObject as? URL else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    @objc func revealEntryInFinder(_ sender: NSMenuItem) {
+        guard let url = sender.representedObject as? URL else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
+    @objc func refreshAgentsAction(_ sender: NSMenuItem) {
+        AgentUsageService.shared.pageDidAppear(preview: true)
+    }
+
+    @objc func openURLAction(_ sender: NSMenuItem) {
+        guard let url = sender.representedObject as? URL else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    @objc func openCalendarAppAction(_ sender: NSMenuItem) {
+        if let url = URL(string: "ical://") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    @objc func grantCalendarAccessAction(_ sender: NSMenuItem) {
+        Permissions.shared.requestCalendar()
+    }
+
+    @objc func refreshCalendarAction(_ sender: NSMenuItem) {
+        refreshCalendarEvents()
+    }
+
+    @objc func copyStringAction(_ sender: NSMenuItem) {
+        guard let value = sender.representedObject as? String else { return }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(value, forType: .string)
+    }
+
+    @objc func refreshPortsAction(_ sender: NSMenuItem) {
+        refreshListeningPorts()
+    }
+
+    @objc func terminatePortProcessAction(_ sender: NSMenuItem) {
+        guard let entry = sender.representedObject as? PortManagerEntry,
+              let expectedStart = entry.startedAt else { return }
+        guard KillProcessService.startTime(for: entry.pid) == expectedStart else {
+            refreshListeningPorts()
+            return
+        }
+        _ = Darwin.kill(entry.pid, SIGTERM)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            self?.refreshListeningPorts()
+        }
+    }
+
+    @objc func refreshPeripheralsAction(_ sender: NSMenuItem) {
+        refreshPeripheralBatteries()
+    }
+
+    // Timer actions
+    final class TimerActionPayload {
+        let itemID: UUID
+        let minutes: Int
+        let mode: MenuBarActivityTimerState.Mode
+
+        init(itemID: UUID, minutes: Int = 0, mode: MenuBarActivityTimerState.Mode = .countdown) {
+            self.itemID = itemID
+            self.minutes = minutes
+            self.mode = mode
+        }
+    }
+
+    @objc func startTimerAction(_ sender: NSMenuItem) {
+        guard let payload = sender.representedObject as? TimerActionPayload else { return }
+        var state = timerStates[payload.itemID] ?? MenuBarActivityTimerState()
+        if payload.mode == .stopwatch {
+            state.startStopwatch(now: Date())
+        } else {
+            state.startCountdown(seconds: TimeInterval(max(1, payload.minutes) * 60), mode: payload.mode, now: Date())
+        }
+        timerStates[payload.itemID] = state
+        refreshButton(for: payload.itemID)
+        syncTimerTicker(activeTimerItems: items.filter { $0.isEnabled && $0.kind == .timer })
+    }
+
+    @objc func pauseOrResumeTimerAction(_ sender: NSMenuItem) {
+        guard let itemID = sender.representedObject as? UUID,
+              var state = timerStates[itemID] else { return }
+        let now = Date()
+        if state.isRunning {
+            state.pause(now: now)
+        } else if state.isPaused {
+            state.resume(now: now)
+        }
+        timerStates[itemID] = state
+        refreshButton(for: itemID)
+        syncTimerTicker(activeTimerItems: items.filter { $0.isEnabled && $0.kind == .timer })
+    }
+
+    @objc func resetTimerAction(_ sender: NSMenuItem) {
+        guard let itemID = sender.representedObject as? UUID,
+              var state = timerStates[itemID] else { return }
+        state.reset(now: Date())
+        timerStates[itemID] = state
+        refreshButton(for: itemID)
+        syncTimerTicker(activeTimerItems: items.filter { $0.isEnabled && $0.kind == .timer })
+    }
+
+    @objc func stopTimerAction(_ sender: NSMenuItem) {
+        guard let itemID = sender.representedObject as? UUID else { return }
+        timerStates[itemID]?.stop()
+        refreshButton(for: itemID)
+        syncTimerTicker(activeTimerItems: items.filter { $0.isEnabled && $0.kind == .timer })
+    }
+
+    @objc func openSettingsAction(_ sender: NSMenuItem) {
+        SettingsRouter.shared.request(AppFeature.menuBarActivities.settingsDestination)
+        appDelegate()?.openSettingsWindow()
+    }
+
+    // MARK: - Cached Visual Helpers
+
+    static func symbolExists(_ name: String) -> Bool {
+        guard !name.isEmpty else { return false }
+        if let cached = symbolExistenceCache[name] { return cached }
+        let exists = NSImage(systemSymbolName: name, accessibilityDescription: nil) != nil
+        if symbolExistenceCache.count < 256 {
+            symbolExistenceCache[name] = exists
+        }
+        return exists
+    }
+
+    static func statusBarSymbolImage(named symbolName: String) -> NSImage? {
+        let name = symbolName.isEmpty ? MenuBarActivityKind.finderFolder.defaultSymbolName : symbolName
+        if let cached = statusBarSymbolCache[name] { return cached }
+        let config = NSImage.SymbolConfiguration(pointSize: 15, weight: .regular)
+        let resolved = NSImage(systemSymbolName: name, accessibilityDescription: nil)
+            ?? NSImage(systemSymbolName: MenuBarActivityKind.finderFolder.defaultSymbolName, accessibilityDescription: nil)
+        guard let image = resolved?.withSymbolConfiguration(config) else { return nil }
+        image.isTemplate = true
+        if statusBarSymbolCache.count < 128 {
+            statusBarSymbolCache[name] = image
+        }
+        return image
+    }
+
+    static func menuSymbolImage(named symbolName: String) -> NSImage? {
+        if let cached = menuSymbolCache[symbolName] { return cached }
+        let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
+        guard let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
+            .withSymbolConfiguration(config)
+        else { return nil }
+        image.isTemplate = true
+        if menuSymbolCache.count < 128 {
+            menuSymbolCache[symbolName] = image
+        }
+        return image
+    }
+
+    static func workspaceIcon(for url: URL) -> NSImage {
+        let key = url.path as NSString
+        if let cached = workspaceIconCache.object(forKey: key) {
+            return cached
+        }
+        let raw = NSWorkspace.shared.icon(forFile: url.path)
+        let copy = (raw.copy() as? NSImage) ?? raw
+        copy.size = NSSize(width: 16, height: 16)
+        workspaceIconCache.setObject(copy, forKey: key)
+        return copy
+    }
+
+    private static func menuBarFont(monospacedDigits: Bool) -> NSFont {
+        monospacedDigits ? menuBarMonospacedFont : menuBarRegularFont
+    }
+}

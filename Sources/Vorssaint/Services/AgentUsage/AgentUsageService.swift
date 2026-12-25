@@ -80,6 +80,10 @@ final class AgentUsageService: ObservableObject {
     private var online = true
     /// The AI page is on the island, which asks Claude Code more often.
     private var pageVisible = false
+    /// Kept true while Menu Bar Activities shows an enabled AI Agents widget,
+    /// so agent usage and reset limits still run even when Dynamic Island is off.
+    private var menuBarActivitiesDemand = false
+    private var isDemanded: Bool { NotchAgentSupport.isEnabled() || menuBarActivitiesDemand }
 
     // Confined to `queue`.
     private var readerSession = -1
@@ -121,9 +125,15 @@ final class AgentUsageService: ObservableObject {
 
     private init() {}
 
+    func setMenuBarActivitiesDemand(_ active: Bool) {
+        guard menuBarActivitiesDemand != active else { return }
+        menuBarActivitiesDemand = active
+        syncWithPreferences()
+    }
+
     func syncWithPreferences() {
         CodexProfileLimitsService.shared.synchronize()
-        guard NotchAgentSupport.isEnabled() else { stop(); return }
+        guard isDemanded else { stop(force: true); return }
         let wanted = NotchAgentSupport.providers()
         let profile = ClaudeAccountProfile.selected()
         let showingPage = pageVisible
@@ -132,7 +142,7 @@ final class AgentUsageService: ObservableObject {
         // resume progress saved for the old set, so it goes at once. Codex
         // accounts keep their checks: they read no log.
         if running, wanted != providers || profile != claudeProfile {
-            stop(keepingProgress: false, pausingAccounts: false)
+            stop(keepingProgress: false, pausingAccounts: false, force: true)
         }
         if claudeProfile != profile { claudeProfile = profile }
         pageVisible = showingPage
@@ -153,10 +163,11 @@ final class AgentUsageService: ObservableObject {
     /// the Mac locked, and keeps what was read: reading every log again on the
     /// way back costs far more than the pause saves.
     func pause() {
-        CodexProfileLimitsService.shared.pause()
         // A page torn down with the island never reports leaving, so the
         // minute cadence would outlive it.
         pageVisible = false
+        guard !menuBarActivitiesDemand else { return }
+        CodexProfileLimitsService.shared.pause()
         guard running, !paused else { return }
         paused = true
         cancelClaudeLimits()
@@ -186,13 +197,17 @@ final class AgentUsageService: ObservableObject {
         }
     }
 
-    func stop(keepingProgress keeps: Bool = true, pausingAccounts: Bool = true) {
+    func stop(keepingProgress keeps: Bool = true, pausingAccounts: Bool = true, force: Bool = false) {
+        if !force && isDemanded {
+            pageVisible = false
+            return
+        }
         if pausingAccounts { CodexProfileLimitsService.shared.pause() }
         pageVisible = false
         // A first read still going stops at its next chunk, so the wait
         // below is short.
         if running { cancellation.cancel() }
-        settleArchive(keeping: keeps && NotchAgentSupport.isEnabled())
+        settleArchive(keeping: keeps && isDemanded)
         guard running else { return }
         running = false
         cancelClaudeLimits()

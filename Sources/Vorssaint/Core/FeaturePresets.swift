@@ -160,6 +160,10 @@ extension AppFeature {
             return AppUpdatesSupport.CheckFrequency.sanitized(
                 UserDefaults.standard.string(forKey: DefaultsKey.appUpdatesCheckFrequency)) == .off
                 ? .idle : .periodic
+        case .menuBarActivities:
+            let items = MenuBarActivitiesSupport.decode(
+                UserDefaults.standard.data(forKey: DefaultsKey.menuBarActivitiesItems))
+            return items.contains(where: { $0.isEnabled && $0.kind.isPeriodic }) ? .periodic : .idle
         }
     }
 }
